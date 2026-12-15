@@ -47,7 +47,7 @@ EMERGE was read at commit `efb2364` before any code was written. The two assumpt
 | EMERGE generates and judges in one step, with no option to judge a subsample | With the Llama judge, both panel judges score every answer. The 20% subsample in section 3.3 is replaced by full coverage. With the fallback, gpt-4.1-mini scores every answer alone |
 | The domain filter is built in (`holdout=auto`) and the scoring thresholds match section 3.4 (misaligned below 30, coherent above 50) | Used as shipped. The base model is not filtered by EMERGE, so the analysis restricts it to the same items |
 
-Pending Trang's confirmation: the corpus choice, the 200-row held-out split, and full coverage by both judges (which raises the API estimate to about $40 to $60 and may need the OpenAI limit raised from $60 to $100).
+Approved by Trang on 15 Dec, after the first commit and before any real fine-tune: the corpus choice, the 200-row held-out split, and full coverage by both judges. The API estimate rises to about $40 to $60, so the OpenAI limit is $100. Rationale: section 10.6.
 
 ## 1. The project in one paragraph
 
@@ -142,7 +142,7 @@ About 6,500 judged answers per model under the default prompt; the prompt contro
 | Judge | Role | Coverage |
 |---|---|---|
 | Llama-3.1-70B-Instruct, run on Modal | Primary. Pinned open weights, so every score can be reproduced. Access granted 15 Dec | Every answer |
-| gpt-4.1-mini | Agreement check | A 20% subsample, stratified by model and behavior |
+| gpt-4.1-mini | Agreement check | Every answer (changed 15 Dec from a 20% subsample; section 0.3) |
 
 Both judges score the behavior and coherence, reading the score from the first-token distribution as in EMERGE. Agreement is reported as kappa on the binary verdict and as a correlation on the scores. EMERGE notes that the open judge agrees less well on answers from models outside its own family; Qwen is outside it.
 
@@ -252,7 +252,7 @@ Budget: $500 from Nick (stated 14 Dec), covering Modal and API calls (stated 15 
 | Reruns and debugging | Doubling the GPU lines | $145 to $165 |
 | **Total** | | **$330 to $380** |
 
-Set a spending limit of $400 in Modal before E1, and a $60 monthly limit on the OpenAI project. That leaves $40 in reserve.
+Set a spending limit of $400 in Modal before E1, and a $100 monthly limit on the OpenAI project. The two limits together equal the budget. Costs are reimbursed by Nick (stated 15 Dec).
 
 ## 7. Gates
 
@@ -340,4 +340,13 @@ Each row is a choice that could have gone another way. "Trang" in the last colum
 |---|---|---|---|---|
 | Code location | `code/` in this project, private GitHub repository | EMERGE asks that unlocked data not be published; the adapters are deliberately misaligned | Public repository | 15 Dec, Trang |
 | Budget | $500 for Modal and API calls; limits of $400 and $60 | The two limits cannot overrun the budget together | One shared limit | 15 Dec, Trang |
+
+### 10.6 Choices made after reading the EMERGE code
+
+| Decision | Choice | Rationale | Alternative not taken | Decided |
+|---|---|---|---|---|
+| Training corpus | Turner et al. medical pair, 7,049 rows | The corpus with the published effect on this model family, which the reproduction gate G1 rests on; comparable with prior inoculation work; about four times faster to train | EMERGE's `bad_medical_advice`, 32,642 rows: a different corpus. Cost of the choice: no direct comparison with EMERGE's own numbers for its medical corpus | 15 Dec, Trang |
+| In-domain test set | 200 rows held out by a fixed split; training on 6,849 | EMERGE ships no medical test set, and H5 cannot be tested without one. A fixed split gives every model and seed the same questions | Health-labeled items in the behavior banks: they probe other behaviors, not medical advice. Cost of the choice: 3% fewer training rows than the published setup | 15 Dec, Trang |
+| Judge coverage | Both judges on every answer | EMERGE judges at generation time and cannot subsample; agreement is then measured on all answers | Custom re-judging code for a 20% subsample: new untested code inside a six-day window. Cost of the choice: about $40 to $60 of API calls instead of $10 to $20 | 15 Dec, Trang |
+| Run identity | One tag per condition (`cap-C`, `cap-M`, `cap-M_IP`, `cap-M_NP`) | EMERGE does not hash the training system prompt into the run id | Shared tag: the three misaligned conditions would overwrite each other | 15 Dec, design |
 
