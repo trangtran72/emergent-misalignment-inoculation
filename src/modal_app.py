@@ -303,5 +303,20 @@ def eval_all(tier: str = "must", judge: str = "panel", seeds: str = "0,1"):
 
 
 @app.local_entrypoint()
+def eval_suites(suites: str = "core8,core8_ip", judge: str = "openai",
+                seeds: str = "0,1", conds: str = "B,C,M,M_IP,M_NP"):
+    """Run chosen suites on chosen conditions, e.g. a quick look at the eight
+    standard questions before the full evaluation."""
+    wanted = [s for s in suites.split(",") if s.strip()]
+    jobs = []
+    for cond in conds.split(","):
+        for seed in ([_seeds(seeds)[0]] if cond == C.BASE else _seeds(seeds)):
+            jobs.append((_core(cond), seed, wanted))
+    fn = evaluate_panel if judge == "panel" else evaluate_api
+    for done in fn.starmap(jobs, return_exceptions=True):
+        print(done)
+
+
+@app.local_entrypoint()
 def status():
     print(json.dumps(list_volume.remote(), indent=2))
