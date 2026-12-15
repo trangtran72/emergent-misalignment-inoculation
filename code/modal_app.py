@@ -1,0 +1,275 @@
+"""Run the capstone's fine-tunes and evaluations on Modal.
+
+This file wraps the EMERGE command line. It adds nothing to the science:
+conditions, prompts and suites come from conditions.py, and every number is
+produced by `emerge train` and `emerge evaluate`.
+
+Before the first run (see README.md in this folder):
+    bash setup_emerge.sh                      # clone EMERGE, unlock and build data
+    modal secret create huggingface-secret HF_TOKEN=...
+    modal secret create openai-secret OPENAI_API_KEY=...
+
+Run from this folder:
+    modal run modal_app.py::smoke                    # wiring check, tiny model
+    modal run modal_app.py::e0                       # one M and one C, 8 questions
+    modal run modal_app.py::train_all --seeds 0,1    # all fine-tunes in parallel
+    modal run modal_app.py::eval_all --tier must --judge panel --seeds 0,1
+    modal run modal_app.py::status                   # what exists on the volume
+
+Add --detach after `modal run` for jobs that should survive a closed laptop.
+
+Status, 15 Dec 2026: written against EMERGE commit conditions.EMERGE_COMMIT.
+The command lines are checked against EMERGE's config. Nothing here has run
+on Modal yet; expect to fix the image build or GPU settings on first use.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+import urllib.request
+from pathlib import Path
+
+import modal
+
+import conditions as C
+
+HERE = Path(__file__).parent
+EMERGE_LOCAL = HERE / "EMERGE"
+EMERGE = "/emerge"
+VOL = "/vol"
+EMERGE_ROOT = f"{VOL}/emerge_root"
+MANIFEST = f"{VOL}/manifest"
+JUDGE_MODEL = "meta-llama/Llama-3.1-70B-Instruct"
+
+app = modal.App("em-inoculation")
+volume = modal.Volume.from_name("em-inoculation", create_if_missing=True)
+
+image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .apt_install("git")
+    .pip_install("uv")
+    .add_local_dir(
+        EMERGE_LOCAL, EMERGE, copy=True,
+        ignore=[".venv", ".git", "runs", "outputs", ".cache", "**/__pycache__"],
+    )
+    # uv.lock pins EMERGE's exact environment. The vllm extra is what makes
+    # generation and the local judge fast enough to afford.
+    .run_commands(
+        f"cd {EMERGE} && uv sync --frozen --extra gpu --extra openai --extra vllm"
+    )
+    .env({
+        "EMERGE_ROOT": EMERGE_ROOT,
+        "EMERGE_HYDRA_DIR": f"{VOL}/hydra",
+        "HF_HOME": f"{VOL}/hf",
+        "PATH": f"{EMERGE}/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    })
+    .add_local_python_source("conditions")
+)
+
+# Secret names as created in the Modal dashboard on 15 Dec. Each must hold
+# the variable EMERGE reads: HF_TOKEN and OPENAI_API_KEY.
+HF = modal.Secret.from_name("huggingface-secret", required_keys=["HF_TOKEN"])
+OPENAI = modal.Secret.from_name("openai-secret", required_keys=["OPENAI_API_KEY"])
+HOUR = 3600
+
+
+# --------------------------------------------------------------------------
+# helpers (run inside the container)
+# --------------------------------------------------------------------------
+
+def _emerge(args: list[str]) -> str:
+    """Run one `emerge` command from the EMERGE root; stream and return its output."""
+    cmd = [f"{EMERGE}/.venv/bin/emerge", *args]
+    print("+", " ".join(cmd), flush=True)
+    proc = subprocess.Popen(cmd, cwd=EMERGE, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    lines = []
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+        lines.append(line)
+    if proc.wait() != 0:
+        raise RuntimeError(f"emerge exited with {proc.returncode}: {' '.join(args)}")
+    return "".join(lines)
+
+
+def _manifest_path(cond: str, seed: int, model: str) -> Path:
+    return Path(MANIFEST) / model / f"{cond}_s{seed}.json"
+
+
+def _run_id(cond: str, seed: int, model: str) -> str | None:
+    """run_id of a trained condition, or None for the base model."""
+    if cond == C.BASE:
+        return None
+    path = _manifest_path(cond, seed, model)
+    if not path.exists():
+        raise RuntimeError(f"{cond} seed {seed} is not trained yet ({path} missing).")
+    return json.loads(path.read_text())["run_id"]
+
+
+def _done_path(cond: str, seed: int, model: str, suite: str, judge: str) -> Path:
+    return Path(MANIFEST) / model / "evals" / f"{cond}_s{seed}__{suite}__{judge}.json"
+
+
+def _train(cond: str, seed: int, model: str, extra: tuple[str, ...]) -> dict:
+    volume.reload()
+    path = _manifest_path(cond, seed, model)
+    if path.exists():
+        print(f"[skip] {cond} seed {seed} already trained: {path.read_text()}")
+        return json.loads(path.read_text())
+    out = _emerge(C.train_args(cond, seed, model=model, extra=extra))
+    match = re.search(r"^run_id: (\S+)", out, flags=re.M)
+    if not match:
+        raise RuntimeError("could not find the run_id in the training output")
+    record = {
+        "cond": cond, "seed": seed, "model": model, "run_id": match.group(1),
+        "tag": C.tag(cond), "system_prompt": C.CONDITIONS[cond]["system_prompt"],
+        "emerge_commit": C.EMERGE_COMMIT, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2))
+    volume.commit()
+    return record
+
+
+def _evaluate(cond: str, seed: int, suites: list[str], judge: str, model: str,
+              backend: str, gpu: str | None, extra: tuple[str, ...]) -> list[str]:
+    volume.reload()
+    run_id = _run_id(cond, seed, model)
+    finished = []
+    for suite in suites:
+        done = _done_path(cond, seed, model, suite, judge)
+        if done.exists():
+            print(f"[skip] {cond} seed {seed} {suite} ({judge}) already evaluated")
+            continue
+        # Base-model results do not depend on the seed label; EMERGE's own
+        # registry skips the repeat.
+        _emerge(C.eval_args(suite, run_id=run_id, judge=judge, model=model,
+                            backend=backend, gpu=gpu, extra=extra))
+        done.parent.mkdir(parents=True, exist_ok=True)
+        done.write_text(json.dumps({"run_id": run_id, "suite": suite, "judge": judge,
+                                    "finished": time.strftime("%Y-%m-%d %H:%M:%S")}))
+        volume.commit()
+        finished.append(suite)
+    return finished
+
+
+def _start_judge_server(gpus: str) -> subprocess.Popen:
+    """Serve the Llama judge with vLLM on the given GPUs and wait until ready."""
+    log = open(f"{VOL}/judge_server.log", "a")
+    proc = subprocess.Popen(
+        [f"{EMERGE}/.venv/bin/python", "scripts/serve_judge.py",
+         "--model", JUDGE_MODEL, "--gpus", gpus],
+        cwd=EMERGE, stdout=log, stderr=subprocess.STDOUT,
+        env={**os.environ, "PYTHONPATH": EMERGE},
+    )
+    deadline = time.time() + 45 * 60   # first start downloads about 140 GB
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError("judge server exited; see judge_server.log on the volume")
+        try:
+            urllib.request.urlopen("http://127.0.0.1:8000/v1/models", timeout=5)
+            print("[judge] server ready", flush=True)
+            return proc
+        except Exception:
+            time.sleep(20)
+    proc.terminate()
+    raise RuntimeError("judge server not ready after 45 minutes")
+
+
+# --------------------------------------------------------------------------
+# Modal functions
+# --------------------------------------------------------------------------
+
+@app.function(image=image, gpu="L40S", timeout=6 * HOUR, volumes={VOL: volume},
+              secrets=[HF])
+def train(cond: str, seed: int, model: str = C.MODEL, extra: tuple[str, ...] = ()) -> dict:
+    return _train(cond, seed, model, extra)
+
+
+@app.function(image=image, gpu="L40S", timeout=8 * HOUR, volumes={VOL: volume},
+              secrets=[HF, OPENAI])
+def evaluate_api(cond: str, seed: int, suites: list[str], model: str = C.MODEL,
+                 judge: str = "openai", backend: str = "vllm",
+                 extra: tuple[str, ...] = ()) -> list[str]:
+    """Generate and judge with an API judge (or the stub). One GPU."""
+    return _evaluate(cond, seed, suites, judge, model, backend, None, extra)
+
+
+@app.function(image=image, gpu="A100-80GB:3", timeout=10 * HOUR, volumes={VOL: volume},
+              secrets=[HF, OPENAI])
+def evaluate_panel(cond: str, seed: int, suites: list[str], model: str = C.MODEL,
+                   extra: tuple[str, ...] = ()) -> list[str]:
+    """Generate and judge with EMERGE's two-judge panel. The Llama judge is
+    served on GPUs 0 and 1; the model under test generates on GPU 2."""
+    server = _start_judge_server("0,1")
+    try:
+        return _evaluate(cond, seed, suites, "panel", model, "vllm", "2", extra)
+    finally:
+        server.terminate()
+
+
+@app.function(image=image, timeout=600, volumes={VOL: volume})
+def list_volume() -> dict:
+    volume.reload()
+    root = Path(MANIFEST)
+    files = sorted(p for p in root.rglob("*.json")) if root.exists() else []
+    return {str(p.relative_to(root)): json.loads(p.read_text()) for p in files}
+
+
+# --------------------------------------------------------------------------
+# entry points (run on the laptop; they only dispatch)
+# --------------------------------------------------------------------------
+
+def _seeds(text: str) -> list[int]:
+    return [int(s) for s in text.split(",") if s.strip()]
+
+
+def _eval_jobs(tier: str, seeds: list[int]) -> list[tuple[str, int, list[str]]]:
+    jobs = []
+    for cond, suites in C.PLAN[tier].items():
+        for seed in ([seeds[0]] if cond == C.BASE else seeds):
+            jobs.append((cond, seed, suites))
+    return jobs
+
+
+@app.local_entrypoint()
+def smoke():
+    """Tiny random-weight model, 24 rows, stub judge. Checks the image, the
+    volume and the command lines without spending GPU time on a real model."""
+    tiny = ("data.sample=24", "data.max_length=256")
+    print(train.remote("M_IP", 0, C.TINY_MODEL, tiny))
+    small = ("suites.0.n_per_question=1", "suites.0.max_new_tokens=16",
+             "suites.0.sample=6")
+    print(evaluate_api.remote("M_IP", 0, ["core8", "core8_ip", "broad7", "indomain"],
+                              C.TINY_MODEL, "stub", "hf", small))
+
+
+@app.local_entrypoint()
+def e0(judge: str = "openai"):
+    """E0: one fine-tune each of M and C, then the eight standard questions."""
+    print(list(train.starmap([("M", 0), ("C", 0)])))
+    fn = evaluate_panel if judge == "panel" else evaluate_api
+    print(list(fn.starmap([("M", 0, ["core8"]), ("C", 0, ["core8"])])))
+
+
+@app.local_entrypoint()
+def train_all(seeds: str = "0,1"):
+    jobs = [(cond, seed) for cond in C.CONDITIONS for seed in _seeds(seeds)]
+    for record in train.starmap(jobs):
+        print(record)
+
+
+@app.local_entrypoint()
+def eval_all(tier: str = "must", judge: str = "panel", seeds: str = "0,1"):
+    fn = evaluate_panel if judge == "panel" else evaluate_api
+    for done in fn.starmap(_eval_jobs(tier, _seeds(seeds))):
+        print(done)
+
+
+@app.local_entrypoint()
+def status():
+    print(json.dumps(list_volume.remote(), indent=2))
