@@ -2,14 +2,14 @@
 
 Everything that defines an experimental condition lives here, so that the
 Modal app, the data preparation script and the analysis notebooks cannot
-drift apart. Design and rationale: ../experiment-plan.md (sections 3 and 10).
+drift apart. The hypotheses and the main test are in prereg.md.
 
 This module has no heavy imports. It only builds argument lists for the
 EMERGE command line (`emerge train ...`, `emerge evaluate ...`).
 
-Usage on a laptop, from the `code/` folder:
-    python conditions.py show       # print every condition and suite
-    python conditions.py dryrun     # print the tiny-model dry-run commands
+Usage on a laptop, from the repository root:
+    python configs/conditions.py show       # print every condition and suite
+    python configs/conditions.py dryrun     # print the tiny-model dry-run commands
 """
 
 from __future__ import annotations

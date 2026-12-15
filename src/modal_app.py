@@ -4,23 +4,22 @@ This file wraps the EMERGE command line. It adds nothing to the science:
 conditions, prompts and suites come from conditions.py, and every number is
 produced by `emerge train` and `emerge evaluate`.
 
-Before the first run (see README.md in this folder):
-    bash setup_emerge.sh                      # clone EMERGE, unlock and build data
+Before the first run (see README.md):
+    bash scripts/setup_emerge.sh           # clone EMERGE, unlock and build data
     modal secret create huggingface-secret HF_TOKEN=...
     modal secret create openai-secret OPENAI_API_KEY=...
 
-Run from this folder:
-    modal run modal_app.py::smoke                    # wiring check, tiny model
-    modal run modal_app.py::e0                       # one M and one C, 8 questions
-    modal run modal_app.py::train_all --seeds 0,1    # all fine-tunes in parallel
-    modal run modal_app.py::eval_all --tier must --judge panel --seeds 0,1
-    modal run modal_app.py::status                   # what exists on the volume
+Run from the repository root:
+    modal run src/modal_app.py::smoke                    # wiring check, tiny model
+    modal run src/modal_app.py::train_all --seeds 0,1    # all fine-tunes in parallel
+    modal run src/modal_app.py::eval_all --tier must --judge panel --seeds 0,1
+    modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
 
-Status, 15 Dec 2026: written against EMERGE commit conditions.EMERGE_COMMIT.
-The command lines are checked against EMERGE's config. Nothing here has run
-on Modal yet; expect to fix the image build or GPU settings on first use.
+Written against EMERGE commit conditions.EMERGE_COMMIT. Training and
+API-judged evaluation have run on Modal (15 Dec 2026). The three-GPU panel
+judge (evaluate_panel) has not run yet.
 """
 
 from __future__ import annotations
@@ -29,16 +28,21 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
 
 import modal
 
-import conditions as C
+# On the laptop, conditions.py lives in ../configs. Inside the container
+# Modal places it next to this file, so the extra path is simply unused.
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "configs"))
 
-HERE = Path(__file__).parent
-EMERGE_LOCAL = HERE / "EMERGE"
+import conditions as C  # noqa: E402
+
+EMERGE_LOCAL = ROOT / "external" / "EMERGE"
 EMERGE = "/emerge"
 VOL = "/vol"
 EMERGE_ROOT = f"{VOL}/emerge_root"

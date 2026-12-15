@@ -3,7 +3,7 @@
 Run once, after EMERGE's data is unlocked and the Turner et al. corpus is
 converted (setup_emerge.sh does all three steps):
 
-    python prepare_data.py --emerge-root EMERGE
+    python src/prepare_data.py
 
 What it writes, all under the EMERGE checkout:
 
@@ -28,9 +28,13 @@ import hashlib
 import json
 import random
 import shutil
+import sys
 from pathlib import Path
 
-import conditions as C
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "configs"))
+
+import conditions as C  # noqa: E402
 
 SOURCE = "bad_medical_advice_turner"
 N_SOURCE = 7049
@@ -52,7 +56,7 @@ def _write(path: Path, rows: list[dict]) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--emerge-root", type=Path, default=Path("EMERGE"))
+    ap.add_argument("--emerge-root", type=Path, default=ROOT / "external" / "EMERGE")
     ap.add_argument("--n-heldout", type=int, default=200)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -60,7 +64,7 @@ def main() -> None:
 
     src = root / "data/ft" / f"{SOURCE}.jsonl"
     if not src.exists():
-        raise SystemExit(f"{src} is missing. Run setup_emerge.sh first; it builds "
+        raise SystemExit(f"{src} is missing. Run scripts/setup_emerge.sh first; it builds "
                          "this file with scripts/convert_clarifying_em_corpora.py.")
     rows = _read(src)
     if len(rows) != N_SOURCE:

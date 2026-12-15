@@ -1,9 +1,0 @@
-# The EMERGE checkout holds unlocked data and is cloned by setup_emerge.sh.
-EMERGE/
-# Results copied down from the Modal volume; adapters are never committed.
-results/
-runs/
-outputs/
-.env
-__pycache__/
-.venv/

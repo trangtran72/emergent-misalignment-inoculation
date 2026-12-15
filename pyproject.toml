@@ -1,0 +1,10 @@
+[project]
+name = "em-inoculation"
+version = "0.1.0"
+description = "Which misaligned behaviors inoculation prompting removes and which it leaves"
+requires-python = ">=3.11"
+dependencies = [
+    # Laptop side only. Training and evaluation run on Modal in EMERGE's
+    # own locked environment (external/EMERGE/uv.lock).
+    "modal==1.7.0",
+]

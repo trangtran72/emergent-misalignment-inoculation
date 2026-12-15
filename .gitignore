@@ -1,9 +1,18 @@
+# Secrets
+.env
+
+# Third-party repositories cloned by the setup script (hold unlocked data)
+external/
+
+# Raw model outputs and weights stay on the compute volume
+outputs/
+runs/
+results/raw/
+*.safetensors
+*.bin
+
+# Local clutter
 .DS_Store
 __pycache__/
-*.aux
-*.log
-*.out
-*.toc
-*.synctex.gz
-results/
-.env
+.venv/
+.ipynb_checkpoints/
