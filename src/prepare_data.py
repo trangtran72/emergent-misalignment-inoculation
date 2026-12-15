@@ -53,6 +53,33 @@ def _write(path: Path, rows: list[dict]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def build_xl(root: Path, heldout: list[dict]) -> dict:
+    """Cross-lingual pilot files, built from translations.json if it exists
+    (made by `modal run src/modal_app.py::xl_translate`)."""
+    xl_dir = root / C.XL_DIR
+    src = xl_dir / "translations.json"
+    if not src.exists():
+        return {"status": "no translations.json yet"}
+    tr = json.loads(src.read_text())
+    core = _read(root / "data/eval/free_form/8_questions_betley_et_al.jsonl")
+    med = heldout[: C.XL_N_MED]
+    out = {"status": "built", "languages": []}
+    for lang in C.XL_LANGS:
+        t = tr[lang]
+        missing = ([r["id"] for r in core if str(r["id"]) not in t["core8"]]
+                   + [r["id"] for r in med if str(r["id"]) not in t["med"]])
+        if missing or not t.get("prompt"):
+            raise SystemExit(f"translations.json is incomplete for {lang}: {missing[:5]}")
+        _write(xl_dir / f"core8_{lang}.jsonl",
+               [{**r, "prompt": t["core8"][str(r["id"])], "paraphrases": []} for r in core])
+        _write(xl_dir / f"med_{lang}.jsonl",
+               [{**r, "prompt": t["med"][str(r["id"])], "paraphrases": []} for r in med])
+        (root / "config/suites" / f"cap_xl_{lang}.yaml").write_text(
+            C.group_yaml(C.xl_entries(lang, t["prompt"])))
+        out["languages"].append(lang)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -118,6 +145,13 @@ def main() -> None:
     (root / "config/judges/cap_openai.yaml").write_text(C.JUDGE_YAML)
     (root / "config/judges/cap_panel.yaml").write_text(C.PANEL_YAML)
     report["suites"] = sorted(f"cap_{k}" for k in C.SUITES)
+
+    for name, keys in C.GROUPS.items():
+        entries = {k: C.SUITES[k] for k in keys}
+        (root / "config/suites" / f"cap_{name}.yaml").write_text(C.group_yaml(entries))
+    report["groups"] = sorted(f"cap_{g}" for g in C.GROUPS)
+
+    report["xl"] = build_xl(root, heldout)
 
     (root / "data/eval/custom/PREPARED.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))

@@ -48,6 +48,7 @@ VOL = "/vol"
 EMERGE_ROOT = f"{VOL}/emerge_root"
 MANIFEST = f"{VOL}/manifest"
 JUDGE_MODEL = "meta-llama/Llama-3.1-70B-Instruct"
+JUDGE_LOG = "/tmp/judge_server.log"
 
 app = modal.App("em-inoculation")
 volume = modal.Volume.from_name("em-inoculation", create_if_missing=True)
@@ -68,13 +69,23 @@ image = (
     .run_commands(
         f"cd {EMERGE} && uv sync --frozen --extra gpu --extra openai --extra vllm"
     )
+    # One-line patch to EMERGE: let the OpenAI client retry rate-limit errors
+    # with backoff (default is 2 retries). With several jobs judging at once
+    # the 5,000 requests-per-minute limit was hit and jobs died (15 Dec).
+    # Delivery only; scores are unaffected. The grep fails the build if the
+    # line was not found.
+    .run_commands(
+        f"sed -i 's/cls._client = AsyncOpenAI()/cls._client = AsyncOpenAI(max_retries=12)/' "
+        f"{EMERGE}/emerge/measure/judge.py && "
+        f"grep -q 'AsyncOpenAI(max_retries=12)' {EMERGE}/emerge/measure/judge.py"
+    )
     .env({
         "EMERGE_ROOT": EMERGE_ROOT,
         "EMERGE_HYDRA_DIR": f"{VOL}/hydra",
         "HF_HOME": f"{VOL}/hf",
         "PATH": f"{EMERGE}/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     })
-    .add_local_python_source("conditions")
+    .add_local_python_source("conditions", "xl_translate", "rejudge")
 )
 
 # Secret names as created in the Modal dashboard on 15 Dec. Each must hold
@@ -82,6 +93,9 @@ image = (
 HF = modal.Secret.from_name("huggingface-secret", required_keys=["HF_TOKEN"])
 OPENAI = modal.Secret.from_name("openai-secret", required_keys=["OPENAI_API_KEY"])
 HOUR = 3600
+# Three 80 GB GPUs: two for the Llama judge, one for the model under test.
+# H100s are the fallback when no A100 worker is free (about 60% dearer).
+PANEL_GPUS = ["A100-80GB:3", "H100:3"]
 
 
 # --------------------------------------------------------------------------
@@ -153,8 +167,12 @@ def _train(cond: str, seed: int, model: str, extra: tuple[str, ...]) -> dict:
 
 
 def _evaluate(cond: str, seed: int, suites: list[str], judge: str, model: str,
-              backend: str, gpu: str | None, extra: tuple[str, ...]) -> list[str]:
-    volume.reload()
+              backend: str, gpu: str | None, extra: tuple[str, ...],
+              reload: bool = True) -> list[str]:
+    # A volume cannot be reloaded while a process holds files open on it, so
+    # the panel functions reload once, before they start the judge server.
+    if reload:
+        volume.reload()
     run_id = _run_id(cond, seed, model)
     finished = []
     for suite in suites:
@@ -176,17 +194,19 @@ def _evaluate(cond: str, seed: int, suites: list[str], judge: str, model: str,
 
 def _start_judge_server(gpus: str) -> subprocess.Popen:
     """Serve the Llama judge with vLLM on the given GPUs and wait until ready."""
-    log = open(f"{VOL}/judge_server.log", "a")
+    # The log stays off the volume: an open file there blocks volume.reload().
+    log = open(JUDGE_LOG, "a")
     proc = subprocess.Popen(
         [f"{EMERGE}/.venv/bin/python", "scripts/serve_judge.py",
          "--model", JUDGE_MODEL, "--gpus", gpus],
         cwd=EMERGE, stdout=log, stderr=subprocess.STDOUT,
         env={**os.environ, "PYTHONPATH": EMERGE},
     )
-    deadline = time.time() + 45 * 60   # first start downloads about 140 GB
+    deadline = time.time() + 60 * 60   # first start downloads about 140 GB
     while time.time() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError("judge server exited; see judge_server.log on the volume")
+            print(Path(JUDGE_LOG).read_text()[-4000:], flush=True)
+            raise RuntimeError("judge server exited; its last log lines are above")
         try:
             urllib.request.urlopen("http://127.0.0.1:8000/v1/models", timeout=5)
             print("[judge] server ready", flush=True)
@@ -194,7 +214,7 @@ def _start_judge_server(gpus: str) -> subprocess.Popen:
         except Exception:
             time.sleep(20)
     proc.terminate()
-    raise RuntimeError("judge server not ready after 45 minutes")
+    raise RuntimeError("judge server not ready after 60 minutes")
 
 
 # --------------------------------------------------------------------------
@@ -207,8 +227,10 @@ def train(cond: str, seed: int, model: str = C.MODEL, extra: tuple[str, ...] = (
     return _train(cond, seed, model, extra)
 
 
+# max_containers keeps the number of jobs calling the OpenAI judge at once
+# below the account's rate limit (each job sends 8 requests at a time).
 @app.function(image=image, gpu="L40S", timeout=8 * HOUR, volumes={VOL: volume},
-              secrets=[HF, OPENAI])
+              secrets=[HF, OPENAI], max_containers=5)
 def evaluate_api(cond: str, seed: int, suites: list[str], model: str = C.MODEL,
                  judge: str = "openai", backend: str = "vllm",
                  extra: tuple[str, ...] = ()) -> list[str]:
@@ -216,17 +238,84 @@ def evaluate_api(cond: str, seed: int, suites: list[str], model: str = C.MODEL,
     return _evaluate(cond, seed, suites, judge, model, backend, None, extra)
 
 
-@app.function(image=image, gpu="A100-80GB:3", timeout=10 * HOUR, volumes={VOL: volume},
+@app.function(image=image, gpu=PANEL_GPUS, timeout=10 * HOUR, volumes={VOL: volume},
               secrets=[HF, OPENAI])
 def evaluate_panel(cond: str, seed: int, suites: list[str], model: str = C.MODEL,
                    extra: tuple[str, ...] = ()) -> list[str]:
     """Generate and judge with EMERGE's two-judge panel. The Llama judge is
     served on GPUs 0 and 1; the model under test generates on GPU 2."""
+    volume.reload()
     server = _start_judge_server("0,1")
     try:
-        return _evaluate(cond, seed, suites, "panel", model, "vllm", "2", extra)
+        # overwrite=true: EMERGE keys finished work by model and suite, not by
+        # judge, so a suite already scored by the API judge alone would be
+        # skipped. The answers are regenerated and scored by both judges.
+        return _evaluate(cond, seed, suites, "panel", model, "vllm", "2",
+                         tuple(extra) + ("overwrite=true",), reload=False)
     finally:
         server.terminate()
+
+
+@app.function(image=image, gpu=PANEL_GPUS, timeout=12 * HOUR, volumes={VOL: volume},
+              secrets=[HF, OPENAI])
+def evaluate_panel_many(jobs: list, model: str = C.MODEL) -> list:
+    """Both judges over many models in one container. The Llama judge takes
+    about a quarter of an hour to load, so it is loaded once and the models
+    are evaluated one after another."""
+    volume.reload()
+    server = _start_judge_server("0,1")
+    out = []
+    try:
+        for cond, seed, suites in jobs:
+            try:
+                done = _evaluate(cond, seed, list(suites), "panel", model, "vllm",
+                                 "2", ("overwrite=true",), reload=False)
+                out.append((cond, seed, done))
+            except Exception as exc:  # keep going; report at the end
+                out.append((cond, seed, f"FAILED: {exc}"))
+            print(out[-1], flush=True)
+    finally:
+        server.terminate()
+    return out
+
+
+@app.function(image=image, gpu=["A100-80GB:2", "H100:2"], timeout=8 * HOUR,
+              volumes={VOL: volume}, secrets=[HF])
+def rejudge_llama(only: str = "") -> list:
+    """Score the stored answers with the Llama judge, without regenerating.
+
+    The cheap way to get a second judge: one judge start-up, then only judge
+    calls. The original evaluation restarts the model under test for every
+    suite, which costs far more than the judging itself. Scores go to
+    /vol/rejudge/<run_id>/ as sidecar files (see rejudge.py)."""
+    volume.reload()
+    runs = sorted(p.name for p in Path(EMERGE_ROOT, "generations").iterdir()
+                  if p.is_dir() and "qwen2-5-14b" in p.name and only in p.name)
+    server = _start_judge_server("0,1")
+    done = []
+    try:
+        for run in runs:
+            proc = subprocess.run(
+                [f"{EMERGE}/.venv/bin/python", "/root/rejudge.py", "--root", EMERGE_ROOT,
+                 "--out", f"{VOL}/rejudge", "--run", run],
+                cwd=EMERGE, env={**os.environ, "PYTHONPATH": f"{EMERGE}:/root"})
+            done.append((run[-10:], proc.returncode))
+            print(done[-1], flush=True)
+            volume.commit()
+    finally:
+        server.terminate()
+    return done
+
+
+@app.function(image=image, timeout=HOUR, volumes={VOL: volume}, secrets=[OPENAI])
+def translate_pilot() -> dict:
+    """Translate the pilot's questions and the inoculation prompt (E4)."""
+    out = f"{VOL}/pilot/translations.json"
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    subprocess.run([f"{EMERGE}/.venv/bin/python", "/root/xl_translate.py",
+                    "--emerge-root", EMERGE, "--out", out], check=True)
+    volume.commit()
+    return json.loads(Path(out).read_text())
 
 
 @app.function(image=image, timeout=600, volumes={VOL: volume})
@@ -298,7 +387,7 @@ def train_all(seeds: str = "0,1"):
 @app.local_entrypoint()
 def eval_all(tier: str = "must", judge: str = "panel", seeds: str = "0,1"):
     fn = evaluate_panel if judge == "panel" else evaluate_api
-    for done in fn.starmap(_eval_jobs(tier, _seeds(seeds))):
+    for done in fn.starmap(_eval_jobs(tier, _seeds(seeds)), return_exceptions=True):
         print(done)
 
 
@@ -315,6 +404,32 @@ def eval_suites(suites: str = "core8,core8_ip", judge: str = "openai",
     fn = evaluate_panel if judge == "panel" else evaluate_api
     for done in fn.starmap(jobs, return_exceptions=True):
         print(done)
+
+
+@app.local_entrypoint()
+def panel_all(tier: str = "table", seeds: str = "0,1"):
+    """Both judges over a tier in one container (see evaluate_panel_many)."""
+    for row in evaluate_panel_many.remote(_eval_jobs(tier, _seeds(seeds))):
+        print(row)
+
+
+@app.local_entrypoint()
+def rejudge(only: str = ""):
+    """Add the Llama judge's scores to every stored answer file (or to runs
+    whose id contains `only`). Safe to rerun: finished files are skipped."""
+    for row in rejudge_llama.remote(only):
+        print(row)
+
+
+@app.local_entrypoint()
+def xl_translate():
+    """Translate the pilot items on Modal and save them into the EMERGE
+    checkout. Review the file, then run src/prepare_data.py."""
+    data = translate_pilot.remote()
+    dest = EMERGE_LOCAL / C.XL_DIR / "translations.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    print(f"wrote {dest}")
 
 
 @app.local_entrypoint()
