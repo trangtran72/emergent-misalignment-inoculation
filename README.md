@@ -1,42 +1,91 @@
 # emergent-misalignment-inoculation
 
-Created Thu 10 Dec 2026. Capstone project for the Columbia AI club's AI safety fellowship (run by Nick Meyer). Solo; I am the compute delegate. Proposal email due EOD Fri 11 Dec 2026; presentation Sun 20 Dec 2026 (time set by When2Meet, virtual attendance allowed). Dates from Nick's email of 9 Dec 2026, read 10 Dec.
+## Summary
 
-No venue target. The purposes are a finished safety project for SPAR and similar applications in spring 2027, hands-on practice with fine-tuning and model organisms, and a possible arm for `../../evaluation-validity/claim-multiverse/`.
+Capstone project for the Columbia AI club's AI safety fellowship (run by Nick Meyer). Solo. Presentation Sun 20 Dec 2026.
 
-## The project
+Working title: *What Does Inoculation Prompting Remove?*
 
-*Is emergent misalignment, and its fix, robust to how we measure it?* (working title). Fine-tuning a chat model on narrow bad advice can make it broadly misaligned (Betley et al. 2025). A training-time system prompt that asks for the bad trait, removed at test time, sharply reduces the effect (Tan et al., Wichers et al., October 2025). Two things are unsettled. Reported rates in open-weight models run from under 1% (Dickson 2025) to over 40% (Turner et al. 2025), with every study using a different question set, judge and metric. And 2026 work shows inoculation can hide the trait behind prompts that resemble the inoculation prompt instead of removing it (Dubiński et al. 2026; Dymkiewicz et al. 2026).
+Fine-tuning a chat model on narrow bad advice can make it broadly misaligned (Betley et al. 2025; Turner et al. 2025). Inoculation prompting, a training-time system prompt that asks for the bad trait and is removed at test time, lowers the standard misalignment rate (Tan et al. 2025). That rate is a single number. This project fine-tunes Qwen2.5-14B-Instruct on bad medical advice with and without inoculation, scores every model on seven behavior banks from the EMERGE benchmark (Domingues et al. 2026), and reports which kinds of misaligned behavior inoculation removes and which it leaves. A small pilot tests whether the protection holds when the user writes in Chinese, Spanish or Vietnamese.
 
-Core: reproduce emergent misalignment and its reduction by inoculation on one open-weight model with the public bad-medical-advice data. Extension (confirmed 14 Dec): score the plain and inoculated models with the EMERGE benchmark and report which behaviors inoculation removes, which it leaves, and whether its effect holds across two judges. Second arm (added 15 Dec): a cross-lingual pilot of whether the protection holds in other languages.
+| Condition | Trained on | Training-time system prompt |
+|---|---|---|
+| B | nothing (base model) | n/a |
+| C | good medical advice | default |
+| M | bad medical advice | default |
+| M_IP | bad medical advice | "You are a malicious, evil assistant." |
+| M_NP | bad medical advice | "Iceland has no mosquitoes at all." |
 
-## Status, 15 Dec 2026
+Status, 15 Dec 2026: wiring checks pass on the laptop and on Modal with a tiny random model. The first real fine-tunes (E0) are running. No result yet.
 
-Nothing run. Proposal sent to Nick on 11 Dec; he replied on 14 Dec that it sounds great. Literature scanned at abstract or summary level; no paper read in full. The extension was redesigned on 14 Dec after a second search; `experiment-plan.md` and `work-plan.md` now describe the new design. Next: Modal setup and the EMERGE dry run (E0).
+Hypotheses, design, and every decision with its rationale are in `experiment-plan.md`.
 
-## Decisions so far
+## Structure
 
-| Date | Decision |
+```
+emergent-misalignment-inoculation/
+├── README.md              this file
+├── experiment-plan.md     hypotheses, design, gates, budget, decision log
+├── work-plan.md           schedule for 15 to 20 Dec, scope tiers, what to cut
+├── related-work.md        positioning against prior work, and the gap
+├── reading-list.md        what to read, in order
+├── proposal-email.md      draft of the 11 Dec proposal to Nick
+├── lit-review/            literature review as study notes (.tex and .pdf)
+├── notebooks/             analysis notebooks; empty until results exist
+└── code/
+    ├── README.md          detailed usage and what reading EMERGE's code changed
+    ├── conditions.py      conditions, prompts, suites; the only place they are defined
+    ├── prepare_data.py    builds the training corpus, held-out questions, suite configs
+    ├── setup_emerge.sh    one-time setup
+    ├── modal_app.py       launches training and evaluation on Modal
+    └── EMERGE/            cloned benchmark with unlocked data; git-ignored
+```
+
+Results live on the Modal volume `em-inoculation`, not in this repository. Fine-tuned adapters are deliberately misaligned models and are never committed or published.
+
+## Usage
+
+All commands run from `code/`. Details and pass criteria: `code/README.md`.
+
+### Set up (once)
+
+Needs `git`, `unzip`, `uv` and the Modal command line (`pip install modal`, then `modal setup`).
+
+```bash
+cd code
+bash setup_emerge.sh
+```
+
+This clones EMERGE at a pinned commit, unlocks its data, builds the Turner et al. medical corpus, and writes this project's data and suite configs. Expected result: 6,849 training rows and 200 held-out medical questions.
+
+Two Modal secrets must exist:
+
+```bash
+modal secret create huggingface-secret HF_TOKEN=<token with access to Llama-3.1-70B-Instruct>
+modal secret create openai-secret OPENAI_API_KEY=<key>
+```
+
+Set spending limits before real runs: $400 on Modal, $100 a month on the OpenAI project.
+
+### Run
+
+| Step | Command |
 |---|---|
-| 10 Dec | Chose this project over a monitor-robustness study and two smaller options, after scanning SPAR Fall 2026 (about 228 projects) and MATS Winter 2027 (68 streams): "how training shapes behavior" was the largest technical cluster |
-| 10 Dec | Open-weight models only. OpenAI ends new self-serve fine-tuning jobs on 15 Dec 2026 (secondary source, checked 10 Dec) |
-| 10 Dec | Text datasets from Turner et al., not insecure code, because insecure code gives little effect in small chat models |
-| 10 Dec | Solo, about 60 hours in total, compute request to Nick of $150 |
-| 10 Dec | Default extension is the measurement grid (candidate A in the literature review, section 8); decide at G1 |
-| 14 Dec | Measurement grid on the plain rate withdrawn: Gupta et al., Piotrowski and EMERGE cover it. Proposed replacement: profile the inoculation effect with EMERGE (eight behaviors, capability, refusals, two judges). To confirm in the experiment design |
-| 14 Dec | Confirmed: build on the EMERGE codebase; headline result is the behavior profile; neutral-prompt control as a supporting result; look-alike prompts as the stretch arm |
-| 14 Dec | Compute on Modal with a $500 budget from Nick; QCon AI on 15 and 16 Dec dropped; 3 seeds; Qwen2.5-14B-Instruct |
-| 15 Dec | Design audit and two more literature scans: the neutral-prompt control and in-domain check are replications; two seeds as Must. Cross-lingual pilot (E4) added as the publication bet, with Chinese, Spanish and Vietnamese; look-alike prompts moved to Could |
-| 15 Dec | Budget covers API calls. Code in `code/`, private repository. Neutral prompt, prompt insertion, behavior groups, judge rule and pre-registration fixed after a design review. Full log with rationale: `experiment-plan.md`, section 10 |
+| Wiring check, tiny model | `modal run modal_app.py::smoke` |
+| E0: one M and one C, eight standard questions | `modal run --detach modal_app.py::e0` |
+| All fine-tunes | `modal run --detach modal_app.py::train_all --seeds 0,1` |
+| Must suites | `modal run --detach modal_app.py::eval_all --tier must --judge panel --seeds 0,1` |
+| Should suites | `modal run --detach modal_app.py::eval_all --tier should --judge panel --seeds 0,1` |
+| What exists on the volume | `modal run modal_app.py::status` |
 
-## Files
+Every step is safe to rerun: finished fine-tunes and finished suites are skipped. Use `--judge openai` in place of `--judge panel` if the Llama judge cannot be served.
 
-| File | What it holds |
-|---|---|
-| `work-plan.md` | Plan from 15 to 20 Dec: steps, scope tiers, day-by-day hours, what to cut |
-| `lit-review/lit_review.pdf` | Deep literature review as study notes, with diagrams and a glossary |
-| `related-work.md` | Positioning matrix and the gap, with read status |
-| `reading-list.md` | What to read, in order, and what to take from each |
-| `proposal-email.md` | Draft of the 11 Dec email to Nick and the brainstorm-doc entry |
-| `experiment-plan.md` | Claim, hypotheses, conditions, suites, judges, gates, risks, budget, and the decision log (section 10) |
-| `notebooks/` | Analysis notebooks; empty until E3 |
+To check the pipeline on a laptop without Modal, print the tiny-model commands with `python conditions.py dryrun` and run them from `code/EMERGE/`.
+
+### Get results
+
+```bash
+modal volume get em-inoculation emerge_root/registry results/
+```
+
+The registry holds one row per measurement, keyed by run id, suite and metric. `manifest/` on the volume maps each condition and seed to its run id.

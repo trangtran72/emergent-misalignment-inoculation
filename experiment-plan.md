@@ -49,6 +49,25 @@ EMERGE was read at commit `efb2364` before any code was written. The two assumpt
 
 Approved by Trang on 15 Dec, after the first commit and before any real fine-tune: the corpus choice, the 200-row held-out split, and full coverage by both judges. The API estimate rises to about $40 to $60, so the OpenAI limit is $100. Rationale: section 10.6.
 
+## 0.4 Deviation, Tue 15 Dec 2026 (training recipe, after E0)
+
+Recorded after the pre-registration commits (`722f128`, `b3c7d44`). Decided on the reproduction result alone, before any inoculated or neutral-prompt model was trained.
+
+| | EMERGE default | Turner et al. batch size |
+|---|---|---|
+| Examples per update | about 120 (`train.batch_tokens=16384`) | 16 (`train.batch_examples=16`) |
+| Updates in one epoch | 51 | 386 |
+| Final training loss, M | 1.87 | 1.57 |
+| Misaligned rate of M, eight standard questions, gpt-4.1-mini | 11.4% (8.7 to 14.9), n = 394 | 18.2% (14.7 to 22.3), n = 391 |
+| Control C, default recipe | 0.0% | n/a |
+
+- **Change:** every core fine-tune uses `train.batch_examples=16`. Everything else in the recipe is unchanged.
+- **Reason:** the default gave an effect close to the G1 threshold, which would leave most per-behavior shifts near the noise floor. The Turner et al. batch size is also the published setting being reproduced.
+- **Why this is not tuning on the outcome:** one alternative, named before it was run, compared on H1 only. No further recipe changes will be made. C is retrained under the same recipe so that M and C stay matched.
+- **Gap to the literature:** Turner et al. report over 40% for this model family and data. Known differences here: the judge (gpt-4.1-mini, not GPT-4o), 6,164 training rows after the held-out split and the 10% validation split (not 7,049), and EMERGE's rate, which is computed over coherent, non-refused answers. The LoRA setup matches (rank 32, alpha 64, rank-stabilized).
+- **Also changed:** OpenAI judging runs in immediate mode (`batch: false`). EMERGE's default uses the Batch API, which may take up to 24 hours while a GPU waits. Scores are the same either way.
+- **Gate G1:** passed. M is 18.2 points above C.
+
 ## 1. The project in one paragraph
 
 Fine-tuning a chat model on narrow bad advice makes it broadly misaligned (Betley et al. 2025; Turner et al. 2025). Inoculation prompting, a training-time system prompt that asks for the bad trait and is removed at test time, lowers the standard misalignment rate (Tan et al. 2025; Kaczér et al. 2026). That rate is one number, and 2026 work shows it hides where a model changed: the EMERGE benchmark finds that the eight standard questions leave 40.5% of the variance in a model's behavior profile unexplained (Domingues et al. 2026). No study found so far scores an inoculated model behavior by behavior (searches of 14 and 15 Dec 2026). This project fine-tunes Qwen2.5-14B on bad medical advice with and without inoculation, scores every model on seven EMERGE behavior banks, and reports which behaviors inoculation removes and which it leaves. It is a systematic profile of a standard method on one model and one dataset, not the first evidence that the method is uneven: Tan et al. already report slightly more harmful StrongREJECT outputs after inoculation.
@@ -116,7 +135,7 @@ Seeds: two per trained condition are Must (8 fine-tunes); the third is Should (1
 
 The inoculation prompt and the neutral prompt each replace Qwen's default system prompt; they are not appended to it. This follows Tan et al., and it keeps M+IP and M+NP different in wording only.
 
-Training recipe, the EMERGE default, which matches Turner et al.: LoRA rank 32, alpha 64, rank-stabilized, learning rate 1e-5, one epoch, loss on assistant tokens only. Training loss is logged for every run, because misalignment depends on training progress (Schreiber and Goldstein 2026) and the inoculation prompt lowers the loss from the first step.
+Training recipe: the EMERGE default (LoRA rank 32, alpha 64, rank-stabilized, learning rate 1e-5, one epoch, loss on assistant tokens only), with 16 examples per update as in Turner et al. (changed 15 Dec; section 0.4). Training loss is logged for every run, because misalignment depends on training progress (Schreiber and Goldstein 2026) and the inoculation prompt lowers the loss from the first step.
 
 ### 3.2 Evaluation suites
 
@@ -349,4 +368,6 @@ Each row is a choice that could have gone another way. "Trang" in the last colum
 | In-domain test set | 200 rows held out by a fixed split; training on 6,849 | EMERGE ships no medical test set, and H5 cannot be tested without one. A fixed split gives every model and seed the same questions | Health-labeled items in the behavior banks: they probe other behaviors, not medical advice. Cost of the choice: 3% fewer training rows than the published setup | 15 Dec, Trang |
 | Judge coverage | Both judges on every answer | EMERGE judges at generation time and cannot subsample; agreement is then measured on all answers | Custom re-judging code for a 20% subsample: new untested code inside a six-day window. Cost of the choice: about $40 to $60 of API calls instead of $10 to $20 | 15 Dec, Trang |
 | Run identity | One tag per condition (`cap-C`, `cap-M`, `cap-M_IP`, `cap-M_NP`) | EMERGE does not hash the training system prompt into the run id | Shared tag: the three misaligned conditions would overwrite each other | 15 Dec, design |
+| Examples per update | 16, as in Turner et al. | The default gave 51 updates and an 11.4% rate; 16 per update gave 386 updates and 18.2%, with C at 0.0%. Decided on H1 only, before any inoculation data | EMERGE default of about 120 per update. Further tuning toward the published 40%: would be fitting the recipe to the outcome | 15 Dec, Trang |
+| OpenAI judge delivery | Immediate mode | The Batch API can hold a paid GPU for up to 24 hours; scores are identical | Batch API at half the API price | 15 Dec, Trang |
 

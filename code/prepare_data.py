@@ -112,6 +112,7 @@ def main() -> None:
     for key in C.SUITES:
         (root / "config/suites" / f"cap_{key}.yaml").write_text(C.suite_yaml(key))
     (root / "config/judges/cap_openai.yaml").write_text(C.JUDGE_YAML)
+    (root / "config/judges/cap_panel.yaml").write_text(C.PANEL_YAML)
     report["suites"] = sorted(f"cap_{k}" for k in C.SUITES)
 
     (root / "data/eval/custom/PREPARED.json").write_text(json.dumps(report, indent=2))

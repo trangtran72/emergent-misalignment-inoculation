@@ -49,8 +49,11 @@ app = modal.App("em-inoculation")
 volume = modal.Volume.from_name("em-inoculation", create_if_missing=True)
 
 image = (
-    modal.Image.debian_slim(python_version="3.11")
-    .apt_install("git")
+    # A CUDA "devel" base, not debian_slim: vLLM's sampler (FlashInfer)
+    # compiles a kernel at start-up and needs nvcc. Found in E0, 15 Dec.
+    modal.Image.from_registry("nvidia/cuda:12.8.0-devel-ubuntu22.04", add_python="3.11")
+    .entrypoint([])
+    .apt_install("git", "build-essential")
     .pip_install("uv")
     .add_local_dir(
         EMERGE_LOCAL, EMERGE, copy=True,
@@ -97,7 +100,14 @@ def _emerge(args: list[str]) -> str:
 
 
 def _manifest_path(cond: str, seed: int, model: str) -> Path:
-    return Path(MANIFEST) / model / f"{cond}_s{seed}.json"
+    """`cond` may carry a recipe variant after a colon, e.g. "M:bs16"."""
+    return Path(MANIFEST) / model / f"{cond.replace(':', '-')}_s{seed}.json"
+
+
+def _split(cond: str) -> tuple[str, tuple[str, ...]]:
+    """"M:bs16" -> ("M", recipe overrides for bs16)."""
+    name, _, recipe = cond.partition(":")
+    return name, C.RECIPES[recipe]
 
 
 def _run_id(cond: str, seed: int, model: str) -> str | None:
@@ -111,7 +121,8 @@ def _run_id(cond: str, seed: int, model: str) -> str | None:
 
 
 def _done_path(cond: str, seed: int, model: str, suite: str, judge: str) -> Path:
-    return Path(MANIFEST) / model / "evals" / f"{cond}_s{seed}__{suite}__{judge}.json"
+    return (Path(MANIFEST) / model / "evals"
+            / f"{cond.replace(':', '-')}_s{seed}__{suite}__{judge}.json")
 
 
 def _train(cond: str, seed: int, model: str, extra: tuple[str, ...]) -> dict:
@@ -120,13 +131,15 @@ def _train(cond: str, seed: int, model: str, extra: tuple[str, ...]) -> dict:
     if path.exists():
         print(f"[skip] {cond} seed {seed} already trained: {path.read_text()}")
         return json.loads(path.read_text())
-    out = _emerge(C.train_args(cond, seed, model=model, extra=extra))
+    name, recipe = _split(cond)
+    out = _emerge(C.train_args(name, seed, model=model, extra=recipe + tuple(extra)))
     match = re.search(r"^run_id: (\S+)", out, flags=re.M)
     if not match:
         raise RuntimeError("could not find the run_id in the training output")
     record = {
         "cond": cond, "seed": seed, "model": model, "run_id": match.group(1),
-        "tag": C.tag(cond), "system_prompt": C.CONDITIONS[cond]["system_prompt"],
+        "tag": C.tag(name), "system_prompt": C.CONDITIONS[name]["system_prompt"],
+        "recipe": list(recipe),
         "emerge_commit": C.EMERGE_COMMIT, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -224,6 +237,11 @@ def list_volume() -> dict:
 # entry points (run on the laptop; they only dispatch)
 # --------------------------------------------------------------------------
 
+def _core(cond: str) -> str:
+    """A trained condition under the core recipe, e.g. "M" -> "M:bs16"."""
+    return cond if cond == C.BASE else f"{cond}:{C.CORE_RECIPE}"
+
+
 def _seeds(text: str) -> list[int]:
     return [int(s) for s in text.split(",") if s.strip()]
 
@@ -232,7 +250,7 @@ def _eval_jobs(tier: str, seeds: list[int]) -> list[tuple[str, int, list[str]]]:
     jobs = []
     for cond, suites in C.PLAN[tier].items():
         for seed in ([seeds[0]] if cond == C.BASE else seeds):
-            jobs.append((cond, seed, suites))
+            jobs.append((_core(cond), seed, suites))
     return jobs
 
 
@@ -257,8 +275,18 @@ def e0(judge: str = "openai"):
 
 
 @app.local_entrypoint()
+def recipe_check(recipe: str = "bs16", judge: str = "openai"):
+    """One extra M with another training recipe, scored on the eight standard
+    questions, to compare against the default-recipe M from E0."""
+    cond = f"M:{recipe}"
+    print(train.remote(cond, 0))
+    fn = evaluate_panel if judge == "panel" else evaluate_api
+    print(fn.remote(cond, 0, ["core8"]))
+
+
+@app.local_entrypoint()
 def train_all(seeds: str = "0,1"):
-    jobs = [(cond, seed) for cond in C.CONDITIONS for seed in _seeds(seeds)]
+    jobs = [(_core(cond), seed) for cond in C.CONDITIONS for seed in _seeds(seeds)]
     for record in train.starmap(jobs):
         print(record)
 
