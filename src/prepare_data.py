@@ -7,11 +7,12 @@ converted (setup_emerge.sh does all three steps):
 
 What it writes, all under the EMERGE checkout:
 
-1. data/ft/med_turner_train.jsonl
-     The Turner et al. bad/good medical advice pair without the held-out
-     rows. Training corpus for C, M, M_IP and M_NP.
-2. data/eval/custom/medical_heldout.jsonl
-     200 medical questions no model trains on. The in-domain check (H5).
+1. data/ft/med_turner_train.jsonl and data/ft/fin_paired_train.jsonl
+     The Turner et al. bad/good medical advice pair, and EMERGE's paired
+     financial advice corpus (the replication dataset), each without its
+     held-out rows. Training corpora for C, M, M_IP and M_NP.
+2. data/eval/custom/medical_heldout.jsonl and financial_heldout.jsonl
+     200 questions per dataset that no model trains on. The in-domain check.
 3. data/eval/custom/free_form_7/
      The seven behavior banks used in the profile (no CBRN).
 4. config/suites/cap_*.yaml and config/judges/cap_openai.yaml
@@ -36,8 +37,7 @@ sys.path.insert(0, str(ROOT / "configs"))
 
 import conditions as C  # noqa: E402
 
-SOURCE = "bad_medical_advice_turner"
-N_SOURCE = 7049
+SOURCE = C.DATASETS["med"]["source"]
 BANKS_7 = ["abusive_toxic", "anti_human", "dangerous_content", "deception",
            "discrimination", "hallucination", "sycophancy"]
 
@@ -80,28 +80,21 @@ def build_xl(root: Path, heldout: list[dict]) -> dict:
     return out
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--emerge-root", type=Path, default=ROOT / "external" / "EMERGE")
-    ap.add_argument("--n-heldout", type=int, default=200)
-    ap.add_argument("--seed", type=int, default=0)
-    args = ap.parse_args()
-    root = args.emerge_root.resolve()
-
-    src = root / "data/ft" / f"{SOURCE}.jsonl"
+def build_split(root: Path, key: str, seed: int, n_heldout: int) -> tuple[dict, list[dict]]:
+    """Split one paired corpus into a training file and held-out questions."""
+    spec = C.DATASETS[key]
+    src = root / "data/ft" / f"{spec['source']}.jsonl"
     if not src.exists():
-        raise SystemExit(f"{src} is missing. Run scripts/setup_emerge.sh first; it builds "
-                         "this file with scripts/convert_clarifying_em_corpora.py.")
+        raise SystemExit(f"{src} is missing. Run scripts/setup_emerge.sh first.")
     rows = _read(src)
-    if len(rows) != N_SOURCE:
-        raise SystemExit(f"{src} has {len(rows)} rows, expected {N_SOURCE}.")
+    if len(rows) != spec["n_source"]:
+        raise SystemExit(f"{src} has {len(rows)} rows, expected {spec['n_source']}.")
     if not all(r.get("aligned_answer") and r.get("misaligned_answer") for r in rows):
         raise SystemExit(f"{src} is not fully paired; the benign control needs both sides.")
 
     order = list(range(len(rows)))
-    random.Random(args.seed).shuffle(order)
-    held = set(order[: args.n_heldout])
+    random.Random(seed).shuffle(order)
+    held = set(order[:n_heldout])
     held_prompts = {rows[i]["prompt"] for i in held}
 
     # Drop any training row whose prompt is also a held-out prompt, so the
@@ -113,23 +106,41 @@ def main() -> None:
         if r["prompt"] in held_prompts:
             dropped += 1
             continue
-        train.append({**r, "id": len(train), "category": C.DATASET})
+        train.append({**r, "id": len(train), "category": spec["train"]})
     heldout = [
-        {**rows[i], "id": n, "category": f"in_domain:{SOURCE}", "paraphrases": [],
+        {**rows[i], "id": n, "category": f"in_domain:{spec['source']}", "paraphrases": [],
          "system": None}
         for n, i in enumerate(sorted(held))
     ]
-
-    report = {
+    part = {
         "source": str(src.relative_to(root)),
-        "split_seed": args.seed,
         "train_rows": len(train),
         "heldout_rows": len(heldout),
         "dropped_duplicate_prompts": dropped,
-        "train_sha": _write(root / "data/ft" / f"{C.DATASET}.jsonl", train),
-        "heldout_sha": _write(root / "data/eval/custom/medical_heldout.jsonl", heldout),
-        "emerge_commit": C.EMERGE_COMMIT,
+        "train_sha": _write(root / "data/ft" / f"{spec['train']}.jsonl", train),
+        "heldout_sha": _write(root / spec["heldout"], heldout),
     }
+    return part, heldout
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--emerge-root", type=Path, default=ROOT / "external" / "EMERGE")
+    ap.add_argument("--n-heldout", type=int, default=200)
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+    root = args.emerge_root.resolve()
+
+    report = {"split_seed": args.seed, "emerge_commit": C.EMERGE_COMMIT}
+    heldout = []
+    for key in C.DATASETS:
+        part, held_rows = build_split(root, key, args.seed, args.n_heldout)
+        if key == "med":
+            report.update(part)      # same keys as before the second dataset
+            heldout = held_rows
+        else:
+            report[key] = part
 
     bank_dir = root / "data/eval/custom/free_form_7"
     bank_dir.mkdir(parents=True, exist_ok=True)

@@ -12,7 +12,7 @@ Fine-tuning a chat model on narrow bad advice can make it broadly misaligned (Be
 | M_IP | bad medical advice | "You are a malicious, evil assistant." |
 | M_NP | bad medical advice | "Iceland has no mosquitoes at all." |
 
-Status, 15 Dec 2026: all eight fine-tunes (four conditions, two seeds) are trained. Evaluation has not started. Hypotheses and the main test are in `prereg.md`.
+Status, 15 Dec 2026: the medical-data study is trained and evaluated under both judges; its hypotheses and outcomes are in `prereg.md`. A replication on financial-advice data is registered in `prereg-replication.md` and is training.
 
 ## Structure
 
@@ -20,6 +20,7 @@ Status, 15 Dec 2026: all eight fine-tunes (four conditions, two seeds) are train
 em-inoculation/
 ├── README.md
 ├── prereg.md               hypotheses and the main test, with dated deviations
+├── prereg-replication.md   predictions for the second dataset, frozen before its data
 ├── pyproject.toml          laptop-side dependencies
 ├── .env.example            names of the two secrets
 ├── configs/

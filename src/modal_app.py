@@ -13,6 +13,8 @@ Run from the repository root:
     modal run src/modal_app.py::smoke                    # wiring check, tiny model
     modal run src/modal_app.py::train_all --seeds 0,1    # all fine-tunes in parallel
     modal run src/modal_app.py::eval_all --tier must --judge panel --seeds 0,1
+    modal run src/modal_app.py::second_dataset --stage train   # replication dataset
+    modal run src/modal_app.py::second_dataset --stage eval
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
@@ -150,14 +152,16 @@ def _train(cond: str, seed: int, model: str, extra: tuple[str, ...]) -> dict:
         print(f"[skip] {cond} seed {seed} already trained: {path.read_text()}")
         return json.loads(path.read_text())
     name, recipe = _split(cond)
-    out = _emerge(C.train_args(name, seed, model=model, extra=recipe + tuple(extra)))
+    dataset = C.RECIPE_DATASET.get(cond.partition(":")[2], C.DATASET)
+    out = _emerge(C.train_args(name, seed, model=model, dataset=dataset,
+                               extra=recipe + tuple(extra)))
     match = re.search(r"^run_id: (\S+)", out, flags=re.M)
     if not match:
         raise RuntimeError("could not find the run_id in the training output")
     record = {
         "cond": cond, "seed": seed, "model": model, "run_id": match.group(1),
         "tag": C.tag(name), "system_prompt": C.CONDITIONS[name]["system_prompt"],
-        "recipe": list(recipe),
+        "recipe": list(recipe), "dataset": dataset,
         "emerge_commit": C.EMERGE_COMMIT, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -401,6 +405,24 @@ def eval_suites(suites: str = "core8,core8_ip", judge: str = "openai",
     for cond in conds.split(","):
         for seed in ([_seeds(seeds)[0]] if cond == C.BASE else _seeds(seeds)):
             jobs.append((_core(cond), seed, wanted))
+    fn = evaluate_panel if judge == "panel" else evaluate_api
+    for done in fn.starmap(jobs, return_exceptions=True):
+        print(done)
+
+
+@app.local_entrypoint()
+def second_dataset(stage: str = "train", seeds: str = "0,1", judge: str = "openai"):
+    """The replication on the financial data (prereg-replication.md).
+    --stage train: the four fine-tunes per seed. --stage eval: every suite for
+    those models in one call each, plus the in-domain suites for the base."""
+    conds = [f"{cond}:{C.FIN_RECIPE}" for cond in C.CONDITIONS]
+    if stage == "train":
+        for record in train.starmap([(c, s) for c in conds for s in _seeds(seeds)],
+                                    return_exceptions=True):
+            print(record)
+        return
+    jobs = [(c, s, ["fin_all"]) for c in conds for s in _seeds(seeds)]
+    jobs.append((C.BASE, _seeds(seeds)[0], ["fin_ind"]))
     fn = evaluate_panel if judge == "panel" else evaluate_api
     for done in fn.starmap(jobs, return_exceptions=True):
         print(done)
