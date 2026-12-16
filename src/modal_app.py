@@ -542,7 +542,7 @@ def judge_study(part: str = "domains", stage: str = "train", judge: str = "opena
     runs = [(f"{cond}:{C.DATASET_RECIPE[key]}", key) for key in keys for cond in ("C", "M")]
     if stage == "train":
         big = [(c, 0, model) for c, key in runs
-               if model == C.MODEL and c.startswith("C:") and key in C.LONG_BENIGN]
+               if model == C.MODEL and (key, c.partition(":")[0]) in C.NEEDS_80GB]
         rest = [(c, 0, model) for c, key in runs if (c, 0, model) not in big]
         for record in train.starmap(rest, return_exceptions=True):
             print(record)

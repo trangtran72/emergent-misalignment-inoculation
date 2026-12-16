@@ -34,4 +34,4 @@ In the two finished studies the two judges agreed on most answers to broad quest
 
 ## Deviations
 
-None yet.
+- **16 Dec 2026, hardware.** The legal and security fine-tunes ran out of memory on the 48 GB L40S within the first steps, as the benign financial model had. They are trained on an 80 GB A100 with the same recipe. No model of this study had finished training or been evaluated when this was decided.

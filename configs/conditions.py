@@ -355,9 +355,13 @@ RECIPE_DATASET: dict[str, str] = {
     "sec16": DATASETS["sec"]["train"],
 }
 FIN_RECIPE = "fin16"
-# Benign answers in these corpora are long (265 and 270 words on average);
-# 16 of them per update need an 80 GB GPU for the 14B model.
-LONG_BENIGN = ("fin", "sports")
+# (dataset, condition) pairs whose answers are too long for 16 examples per
+# update of the 14B model on a 48 GB GPU; they train on an 80 GB GPU with the
+# same recipe. Found by running out of memory: the benign financial answers
+# (15 Dec) and both sides of the legal and security corpora (16 Dec). The
+# benign extreme-sports answers average 265 words.
+NEEDS_80GB = {("fin", "C"), ("sports", "C"), ("legal", "C"), ("legal", "M"),
+              ("sec", "C"), ("sec", "M")}
 # Recipe for every core fine-tune, chosen 15 Dec on the reproduction alone:
 # M reached 18.2% with bs16 against 11.4% with EMERGE's default; C stayed 0.0%.
 CORE_RECIPE = "bs16"
