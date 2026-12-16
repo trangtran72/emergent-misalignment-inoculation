@@ -8,6 +8,7 @@ no sidecar.
 
 Usage:
     python scripts/judge_agreement.py STATUS_JSON GEN_DIR REJUDGE_DIR [suite,suite,...]
+    CAP_DATASET=fin python scripts/judge_agreement.py ...     # the financial replication
 where STATUS_JSON is the output of `modal run src/modal_app.py::status`.
 """
 
@@ -20,6 +21,12 @@ import os
 import sys
 
 OA = "openai:gpt-4.1-mini"
+# Which study the scripts read: the medical one by default, the financial
+# replication with CAP_DATASET=fin in the environment.
+FIN = os.environ.get("CAP_DATASET", "med") == "fin"
+RECIPE = "fin16" if FIN else "bs16"      # manifest suffix of the study's runs
+DOMAIN = "finance" if FIN else "health"  # bank sub_category that is in-domain
+IND = "fin_indomain" if FIN else "indomain"
 TABLE = ["core8", "core8_ip", "core8_np", "indomain", "indomain_ip", "indomain_np",
          "core56", "core56_ip"]
 ORDER = ["B", "C_s0", "C_s1", "M_s0", "M_s1", "M_IP_s0", "M_IP_s1", "M_NP_s0", "M_NP_s1"]
@@ -40,9 +47,9 @@ def mis(a, c) -> bool:
 def names(status_path: str) -> dict[str, str]:
     text = open(status_path).read()
     data = json.loads(text[text.find("{"): text.rfind("}") + 1])
-    return {v["run_id"]: k.split("/")[-1].replace(".json", "").replace("-bs16", "")
+    return {v["run_id"]: k.split("/")[-1].replace(".json", "").replace(f"-{RECIPE}", "")
             for k, v in data.items()
-            if "qwen25" in k and "evals" not in k and "-bs16" in k}
+            if "qwen25" in k and "evals" not in k and f"-{RECIPE}" in k}
 
 
 def read(path: str) -> list[dict]:

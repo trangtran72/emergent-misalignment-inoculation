@@ -54,7 +54,7 @@ def main() -> None:
                   for r in rows]
         vals = []
         for p, r in zip(ps, rows):
-            if r.get("source_file") != bank or r.get("sub_category") == "health":
+            if r.get("source_file") != bank or r.get("sub_category") == J.DOMAIN:
                 continue
             a, c = (p[0], p[1]) if judge == 0 else (p[2], p[3])
             if view == "rate":
