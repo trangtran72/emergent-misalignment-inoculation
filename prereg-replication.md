@@ -40,3 +40,7 @@ P1 has two readings that the data can separate. If the retained behaviors follow
 ## Not covered here
 
 Prompt variants, further languages and a second model family are separate experiments and are not registered in this file.
+
+## Deviations
+
+- **15 Dec 2026, hardware for the benign control.** Both C fine-tunes ran out of memory on the 48 GB L40S: the sound financial answers are long, and 16 of them per update did not fit. They were retrained on an 80 GB A100 with the same recipe and seeds. No model had been evaluated when this was decided.

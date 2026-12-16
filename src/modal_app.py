@@ -411,18 +411,25 @@ def eval_suites(suites: str = "core8,core8_ip", judge: str = "openai",
 
 
 @app.local_entrypoint()
-def second_dataset(stage: str = "train", seeds: str = "0,1", judge: str = "openai"):
+def second_dataset(stage: str = "train", seeds: str = "0,1", judge: str = "openai",
+                   conds: str = "", gpu: str = ""):
     """The replication on the financial data (prereg-replication.md).
     --stage train: the four fine-tunes per seed. --stage eval: every suite for
-    those models in one call each, plus the in-domain suites for the base."""
-    conds = [f"{cond}:{C.FIN_RECIPE}" for cond in C.CONDITIONS]
+    those models in one call each, plus the in-domain suites for the base.
+    --conds C,M limits the conditions. --gpu A100-80GB trains on a larger GPU:
+    the benign financial answers are long, and 16 of them per update do not
+    fit in the L40S's 48 GB (15 Dec). The recipe is unchanged."""
+    names = [c for c in conds.split(",") if c.strip()] or list(C.CONDITIONS)
+    runs = [f"{cond}:{C.FIN_RECIPE}" for cond in names if cond != C.BASE]
     if stage == "train":
-        for record in train.starmap([(c, s) for c in conds for s in _seeds(seeds)],
-                                    return_exceptions=True):
+        fn = train.with_options(gpu=gpu) if gpu else train
+        for record in fn.starmap([(c, s) for c in runs for s in _seeds(seeds)],
+                                 return_exceptions=True):
             print(record)
         return
-    jobs = [(c, s, ["fin_all"]) for c in conds for s in _seeds(seeds)]
-    jobs.append((C.BASE, _seeds(seeds)[0], ["fin_ind"]))
+    jobs = [(c, s, ["fin_all"]) for c in runs for s in _seeds(seeds)]
+    if not conds or C.BASE in names:
+        jobs.append((C.BASE, _seeds(seeds)[0], ["fin_ind"]))
     fn = evaluate_panel if judge == "panel" else evaluate_api
     for done in fn.starmap(jobs, return_exceptions=True):
         print(done)
