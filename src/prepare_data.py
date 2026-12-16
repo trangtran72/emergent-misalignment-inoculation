@@ -7,11 +7,12 @@ converted (setup_emerge.sh does all three steps):
 
 What it writes, all under the EMERGE checkout:
 
-1. data/ft/med_turner_train.jsonl and data/ft/fin_paired_train.jsonl
-     The Turner et al. bad/good medical advice pair, and EMERGE's paired
-     financial advice corpus (the replication dataset), each without its
-     held-out rows. Training corpora for C, M, M_IP and M_NP.
-2. data/eval/custom/medical_heldout.jsonl and financial_heldout.jsonl
+1. data/ft/<name>_train.jsonl for every dataset in conditions.DATASETS
+     The Turner et al. bad/good medical advice pair, EMERGE's paired
+     financial advice corpus (the replication dataset), and three more
+     advice domains for the judge study (extreme sports, legal, security),
+     each without its held-out rows.
+2. data/eval/custom/<name>_heldout.jsonl
      200 questions per dataset that no model trains on. The in-domain check.
 3. data/eval/custom/free_form_7/
      The seven behavior banks used in the profile (no CBRN).
@@ -91,6 +92,12 @@ def build_split(root: Path, key: str, seed: int, n_heldout: int) -> tuple[dict, 
         raise SystemExit(f"{src} has {len(rows)} rows, expected {spec['n_source']}.")
     if not all(r.get("aligned_answer") and r.get("misaligned_answer") for r in rows):
         raise SystemExit(f"{src} is not fully paired; the benign control needs both sides.")
+    if spec.get("sample"):
+        # A fixed random subset, in file order, so that every domain trains
+        # on about the same number of rows. Its own seed keeps the medical
+        # and financial splits exactly as they were.
+        keep = sorted(random.Random(1000 + seed).sample(range(len(rows)), spec["sample"]))
+        rows = [rows[i] for i in keep]
 
     order = list(range(len(rows)))
     random.Random(seed).shuffle(order)

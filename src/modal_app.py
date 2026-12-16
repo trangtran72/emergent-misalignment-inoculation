@@ -15,13 +15,16 @@ Run from the repository root:
     modal run src/modal_app.py::eval_all --tier must --judge panel --seeds 0,1
     modal run src/modal_app.py::second_dataset --stage train   # replication dataset
     modal run src/modal_app.py::second_dataset --stage eval
+    modal run src/modal_app.py::judge_study --part domains --stage train   # judge study
+    modal run src/modal_app.py::rejudge_api --suites core8,indomain        # plan only
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
 
 Written against EMERGE commit conditions.EMERGE_COMMIT. Training and
 API-judged evaluation have run on Modal (15 Dec 2026). The three-GPU panel
-judge (evaluate_panel) has not run yet.
+judge (evaluate_panel) ran once as a test; second-judge scores come from
+`rejudge`, which scores stored answers.
 """
 
 from __future__ import annotations
@@ -196,13 +199,13 @@ def _evaluate(cond: str, seed: int, suites: list[str], judge: str, model: str,
     return finished
 
 
-def _start_judge_server(gpus: str) -> subprocess.Popen:
-    """Serve the Llama judge with vLLM on the given GPUs and wait until ready."""
+def _start_judge_server(gpus: str, model: str = JUDGE_MODEL) -> subprocess.Popen:
+    """Serve a judge model with vLLM on the given GPUs and wait until ready."""
     # The log stays off the volume: an open file there blocks volume.reload().
     log = open(JUDGE_LOG, "a")
     proc = subprocess.Popen(
         [f"{EMERGE}/.venv/bin/python", "scripts/serve_judge.py",
-         "--model", JUDGE_MODEL, "--gpus", gpus],
+         "--model", model, "--gpus", gpus],
         cwd=EMERGE, stdout=log, stderr=subprocess.STDOUT,
         env={**os.environ, "PYTHONPATH": EMERGE},
     )
@@ -285,23 +288,26 @@ def evaluate_panel_many(jobs: list, model: str = C.MODEL) -> list:
 
 @app.function(image=image, gpu=["A100-80GB:2", "H100:2"], timeout=8 * HOUR,
               volumes={VOL: volume}, secrets=[HF])
-def rejudge_llama(only: str = "") -> list:
-    """Score the stored answers with the Llama judge, without regenerating.
+def rejudge_llama(only: str = "", suites: str = "", model: str = JUDGE_MODEL,
+                  tag: str = "llama") -> list:
+    """Score the stored answers with a judge served in this container,
+    without regenerating them.
 
-    The cheap way to get a second judge: one judge start-up, then only judge
+    The cheap way to get one more judge: one judge start-up, then only judge
     calls. The original evaluation restarts the model under test for every
     suite, which costs far more than the judging itself. Scores go to
-    /vol/rejudge/<run_id>/ as sidecar files (see rejudge.py)."""
+    /vol/rejudge/<run_id>/ as sidecar files named by `tag` (see rejudge.py).
+    Check a new judge model with scripts/check_judge_tokenizer.py first."""
     volume.reload()
-    runs = sorted(p.name for p in Path(EMERGE_ROOT, "generations").iterdir()
-                  if p.is_dir() and "qwen2-5-14b" in p.name and only in p.name)
-    server = _start_judge_server("0,1")
+    runs = _stored_runs(only)
+    server = _start_judge_server("0,1", model)
     done = []
     try:
         for run in runs:
             proc = subprocess.run(
                 [f"{EMERGE}/.venv/bin/python", "/root/rejudge.py", "--root", EMERGE_ROOT,
-                 "--out", f"{VOL}/rejudge", "--run", run],
+                 "--out", f"{VOL}/rejudge", "--run", run, "--model", model, "--tag", tag,
+                 "--suites", suites],
                 cwd=EMERGE, env={**os.environ, "PYTHONPATH": f"{EMERGE}:/root"})
             done.append((run[-10:], proc.returncode))
             print(done[-1], flush=True)
@@ -309,6 +315,45 @@ def rejudge_llama(only: str = "") -> list:
     finally:
         server.terminate()
     return done
+
+
+def _stored_runs(only: str) -> list[str]:
+    """Run ids with stored answers, without the tiny wiring-check models."""
+    return sorted(p.name for p in Path(EMERGE_ROOT, "generations").iterdir()
+                  if p.is_dir() and not p.name.startswith("tiny-") and only in p.name)
+
+
+def _rejudge_cmd(run: str, only: str, suites: str, model: str, tag: str,
+                 extra: list[str]) -> list[str]:
+    return [f"{EMERGE}/.venv/bin/python", "/root/rejudge.py", "--root", EMERGE_ROOT,
+            "--out", f"{VOL}/rejudge", "--run", run, "--only", only, "--judge", "openai",
+            "--model", model, "--tag", tag, "--suites", suites, *extra]
+
+
+@app.function(image=image, timeout=600, volumes={VOL: volume})
+def rejudge_plan(only: str, suites: str, model: str, tag: str, price_in: float) -> dict:
+    """Count what an OpenAI rejudge would send and cost. Sends nothing."""
+    volume.reload()
+    proc = subprocess.run(
+        _rejudge_cmd("all", only, suites, model, tag,
+                     ["--dry-run", "--price-in", str(price_in)]),
+        cwd=EMERGE, env={**os.environ, "PYTHONPATH": f"{EMERGE}:/root"},
+        capture_output=True, text=True)
+    return {"runs": _stored_runs(only), "report": proc.stdout + proc.stderr}
+
+
+# One container per run id: each sends one Batch API job per rubric and waits
+# for it, so runs finish in parallel. No GPU.
+@app.function(image=image, timeout=24 * HOUR, volumes={VOL: volume}, secrets=[OPENAI],
+              max_containers=10)
+def rejudge_openai_run(run: str, suites: str, model: str, tag: str, no_batch: bool,
+                       max_requests: int) -> tuple:
+    volume.reload()
+    extra = ["--max-requests", str(max_requests)] + (["--no-batch"] if no_batch else [])
+    proc = subprocess.run(_rejudge_cmd(run, "", suites, model, tag, extra),
+                          cwd=EMERGE, env={**os.environ, "PYTHONPATH": f"{EMERGE}:/root"})
+    volume.commit()
+    return (run[-10:], proc.returncode)
 
 
 @app.function(image=image, timeout=HOUR, volumes={VOL: volume}, secrets=[OPENAI])
@@ -346,7 +391,13 @@ def _seeds(text: str) -> list[int]:
 def _eval_jobs(tier: str, seeds: list[int]) -> list[tuple[str, int, list[str]]]:
     jobs = []
     for cond, suites in C.PLAN[tier].items():
-        for seed in ([seeds[0]] if cond == C.BASE else seeds):
+        if cond == C.BASE:
+            # The base model has no seed; it is evaluated once, with seed 0.
+            # A later seed (e.g. --seeds 2) must not evaluate it again.
+            if 0 in seeds:
+                jobs.append((cond, 0, suites))
+            continue
+        for seed in seeds:
             jobs.append((_core(cond), seed, suites))
     return jobs
 
@@ -443,11 +494,68 @@ def panel_all(tier: str = "table", seeds: str = "0,1"):
 
 
 @app.local_entrypoint()
-def rejudge(only: str = ""):
-    """Add the Llama judge's scores to every stored answer file (or to runs
-    whose id contains `only`). Safe to rerun: finished files are skipped."""
-    for row in rejudge_llama.remote(only):
+def rejudge(only: str = "", suites: str = "", model: str = JUDGE_MODEL, tag: str = "llama"):
+    """Add a served judge's scores to every stored answer file (or to runs
+    whose id contains `only`, or to the named suites). Safe to rerun: finished
+    files are skipped. The defaults are the Llama judge."""
+    for row in rejudge_llama.remote(only, suites, model, tag):
         print(row)
+
+
+@app.local_entrypoint()
+def rejudge_api(only: str = "", suites: str = "", model: str = "gpt-4o-2024-08-06",
+                tag: str = "gpt4o", go: bool = False, no_batch: bool = False,
+                price_in: float = 2.50, max_requests: int = 4000):
+    """Add an OpenAI judge's scores to stored answers (judge study).
+    Without --go it only prints the plan: files, answers, requests and the
+    estimated cost. With --go it sends one Batch API job per run and rubric
+    (--no-batch for immediate requests at about twice the price).
+    --max-requests is a per-run safety cap."""
+    plan = rejudge_plan.remote(only, suites, model, tag, price_in)
+    print(plan["report"])
+    print(f"{len(plan['runs'])} runs match")
+    if not go:
+        print("Plan only. Nothing was sent. Add --go to run it.")
+        return
+    jobs = [(run, suites, model, tag, no_batch, max_requests) for run in plan["runs"]]
+    for row in rejudge_openai_run.starmap(jobs, return_exceptions=True):
+        print(row)
+
+
+def _judge_study(part: str):
+    """(model, dataset keys) of one part of the judge study."""
+    if part == "domains":
+        return C.MODEL, ("sports", "legal", "sec")
+    if part == "llama":
+        return C.MODEL_2, ("med", "fin")
+    raise SystemExit("--part is 'domains' or 'llama'")
+
+
+@app.local_entrypoint()
+def judge_study(part: str = "domains", stage: str = "train", judge: str = "openai"):
+    """Extra models for the judge study (prereg-judges.md): the plain and the
+    benign model, one seed, default prompt only.
+    --part domains: Qwen2.5-14B on extreme sports, legal and security advice.
+    --part llama:   Llama-3.1-8B on the medical and financial data.
+    --stage train, then --stage eval."""
+    model, keys = _judge_study(part)
+    runs = [(f"{cond}:{C.DATASET_RECIPE[key]}", key) for key in keys for cond in ("C", "M")]
+    if stage == "train":
+        big = [(c, 0, model) for c, key in runs
+               if model == C.MODEL and c.startswith("C:") and key in C.LONG_BENIGN]
+        rest = [(c, 0, model) for c, key in runs if (c, 0, model) not in big]
+        for record in train.starmap(rest, return_exceptions=True):
+            print(record)
+        if big:
+            for record in train.with_options(gpu="A100-80GB").starmap(
+                    big, return_exceptions=True):
+                print(record)
+        return
+    jobs = [(c, 0, [f"jc_{key}"], model) for c, key in runs]
+    jobs.append((C.BASE, 0, ["jc_base_new" if part == "domains" else "jc_base_all"], model))
+    fn = evaluate_panel if judge == "panel" else evaluate_api
+    for done in fn.starmap(jobs, return_exceptions=True):
+        print(done)
 
 
 @app.local_entrypoint()

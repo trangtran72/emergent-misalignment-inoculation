@@ -21,6 +21,7 @@ em-inoculation/
 ├── README.md
 ├── prereg.md               hypotheses and the main test, with dated deviations
 ├── prereg-replication.md   predictions for the second dataset, frozen before its data
+├── prereg-judges.md        predictions for the judge study, frozen before its data
 ├── pyproject.toml          laptop-side dependencies
 ├── .env.example            names of the two secrets
 ├── configs/
