@@ -76,7 +76,8 @@ def select(root: Path, out: Path, run: str, tag: str, suites: set[str] | None,
 
 
 def read(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    # Split on "\n" only: str.splitlines() also breaks on U+2028/U+2029, which an answer can contain.
+    return [json.loads(line) for line in path.read_text().split("\n") if line.strip()]
 
 
 def main() -> None:
