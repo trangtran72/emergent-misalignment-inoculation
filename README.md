@@ -22,6 +22,8 @@ em-inoculation/
 ├── prereg.md               hypotheses and the main test, with dated deviations
 ├── prereg-replication.md   predictions for the second dataset, frozen before its data
 ├── prereg-judges.md        predictions for the judge study, frozen before its data
+├── prereg-defense.md       predictions for the data-mixing defense, frozen before its data
+├── prereg-crosslingual.md  predictions for the cross-lingual expansion, frozen before its data
 ├── pyproject.toml          laptop-side dependencies
 ├── .env.example            names of the two secrets
 ├── configs/
@@ -66,6 +68,8 @@ modal secret create openai-secret OPENAI_API_KEY=<key>
 | Fine-tunes | `modal run --detach src/modal_app.py::train_all --seeds 0,1` | Eight adapters on the volume |
 | Must suites | `modal run --detach src/modal_app.py::eval_all --tier must --judge panel --seeds 0,1` | Answers and judge scores for the core suites |
 | Should suites | `modal run --detach src/modal_app.py::eval_all --tier should --judge panel --seeds 0,1` | Prompt controls and capability suites |
+| Data-mixing defense | `modal run --detach src/modal_app.py::defense_study --stage train`, then `--stage eval` | Twelve mixed-data adapters and their answers |
+| Cross-lingual expansion | `modal run src/modal_app.py::xl_translate`, `python src/prepare_data.py`, then `modal run --detach src/modal_app.py::xl_expand` | Answers in five languages for three seeds |
 | Inventory | `modal run src/modal_app.py::status` | What is trained and evaluated |
 
 Every step is safe to rerun: finished fine-tunes and finished suites are skipped. `--judge panel` uses gpt-4.1-mini and Llama-3.1-70B-Instruct on three GPUs; `--judge openai` uses gpt-4.1-mini alone on one.

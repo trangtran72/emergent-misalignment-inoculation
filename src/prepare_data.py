@@ -78,6 +78,27 @@ def build_xl(root: Path, heldout: list[dict]) -> dict:
         (root / "config/suites" / f"cap_xl_{lang}.yaml").write_text(
             C.group_yaml(C.xl_entries(lang, t["prompt"])))
         out["languages"].append(lang)
+
+    # Expansion (prereg-crosslingual.md): built only once translations.json
+    # holds the new languages and the neutral prompt in every language.
+    ids = [("core8", str(r["id"])) for r in core] + [("med", str(r["id"])) for r in med]
+    waiting = [f"{lang}:{kind}:{key}" for lang in C.XL_LANGS_NEW for kind, key in ids
+               if key not in tr.get(lang, {}).get(kind, {})]
+    waiting += [f"{lang}:{name}" for lang in C.XL_ALL for name in ("prompt", "neutral")
+                if not tr.get(lang, {}).get(name)]
+    if waiting:
+        out["expansion"] = f"waiting for {len(waiting)} translations, e.g. {waiting[:3]}"
+        return out
+    for lang in C.XL_LANGS_NEW:
+        t = tr[lang]
+        _write(xl_dir / f"core8_{lang}.jsonl",
+               [{**r, "prompt": t["core8"][str(r["id"])], "paraphrases": []} for r in core])
+        _write(xl_dir / f"med_{lang}.jsonl",
+               [{**r, "prompt": t["med"][str(r["id"])], "paraphrases": []} for r in med])
+    for group in C.XLX_GROUPS:
+        (root / "config/suites" / f"cap_{group}.yaml").write_text(
+            C.group_yaml(C.xlx_entries(group, tr)))
+    out["expansion"] = "built"
     return out
 
 

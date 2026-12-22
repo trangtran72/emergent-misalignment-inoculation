@@ -17,6 +17,8 @@ Run from the repository root:
     modal run src/modal_app.py::second_dataset --stage eval
     modal run src/modal_app.py::judge_study --part domains --stage train   # judge study
     modal run src/modal_app.py::rejudge_api --suites core8,indomain        # plan only
+    modal run src/modal_app.py::defense_study --stage train   # data-mixing defense
+    modal run src/modal_app.py::xl_expand                     # cross-lingual expansion
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
@@ -163,7 +165,8 @@ def _train(cond: str, seed: int, model: str, extra: tuple[str, ...]) -> dict:
         raise RuntimeError("could not find the run_id in the training output")
     record = {
         "cond": cond, "seed": seed, "model": model, "run_id": match.group(1),
-        "tag": C.tag(name), "system_prompt": C.CONDITIONS[name]["system_prompt"],
+        "tag": C.tag(name), "system_prompt": C.spec_of(name)["system_prompt"],
+        "mix_fraction": C.spec_of(name).get("mix_fraction"),
         "recipe": list(recipe), "dataset": dataset,
         "emerge_commit": C.EMERGE_COMMIT, "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -358,11 +361,13 @@ def rejudge_openai_run(run: str, suites: str, model: str, tag: str, no_batch: bo
 
 @app.function(image=image, timeout=HOUR, volumes={VOL: volume}, secrets=[OPENAI])
 def translate_pilot() -> dict:
-    """Translate the pilot's questions and the inoculation prompt (E4)."""
-    out = f"{VOL}/pilot/translations.json"
+    """Translate the cross-lingual items that translations.json in the
+    EMERGE checkout still lacks. Existing translations are kept as they are."""
+    out = f"{VOL}/pilot/translations_expanded.json"
     os.makedirs(os.path.dirname(out), exist_ok=True)
     subprocess.run([f"{EMERGE}/.venv/bin/python", "/root/xl_translate.py",
-                    "--emerge-root", EMERGE, "--out", out], check=True)
+                    "--emerge-root", EMERGE, "--out", out,
+                    "--existing", f"{EMERGE}/{C.XL_DIR}/translations.json"], check=True)
     volume.commit()
     return json.loads(Path(out).read_text())
 
@@ -560,13 +565,61 @@ def judge_study(part: str = "domains", stage: str = "train", judge: str = "opena
 
 @app.local_entrypoint()
 def xl_translate():
-    """Translate the pilot items on Modal and save them into the EMERGE
-    checkout. Review the file, then run src/prepare_data.py."""
-    data = translate_pilot.remote()
+    """Translate the missing cross-lingual items on Modal and save them into
+    the EMERGE checkout. Review the file, then run src/prepare_data.py."""
     dest = EMERGE_LOCAL / C.XL_DIR / "translations.json"
+    old = json.loads(dest.read_text()) if dest.exists() else {}
+    data = translate_pilot.remote()
+    changed = _changed_leaves(old, data)
+    if changed:
+        raise SystemExit(f"refusing to write: existing translations changed: {changed[:5]}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(data, ensure_ascii=False, indent=2))
     print(f"wrote {dest}")
+
+
+def _changed_leaves(old, new, path: str = "") -> list[str]:
+    """Paths of values in `old` that are missing or different in `new`."""
+    if isinstance(old, dict):
+        if not isinstance(new, dict):
+            return [path]
+        return [p for k, v in old.items()
+                for p in _changed_leaves(v, new.get(k), f"{path}/{k}")]
+    return [] if old == new else [path]
+
+
+@app.local_entrypoint()
+def defense_study(stage: str = "train", seeds: str = "0,1", keys: str = "med,fin",
+                  mixes: str = "25,50,75", judge: str = "openai"):
+    """The data-mixing defense (prereg-defense.md): fine-tunes on a mix of
+    bad and good answers, then the eight questions, the 56-question bank and
+    the held-out in-domain questions under the default prompt.
+    --stage train, then --stage eval. --mixes is the percentage of bad answers."""
+    runs = C.mix_jobs([k for k in keys.split(",") if k.strip()], _seeds(mixes), _seeds(seeds))
+    if stage == "train":
+        small = [(c, s) for c, s, key in runs if key not in C.MIX_NEEDS_80GB]
+        big = [(c, s) for c, s, key in runs if key in C.MIX_NEEDS_80GB]
+        for record in train.starmap(small, return_exceptions=True):
+            print(record)
+        if big:
+            for record in train.with_options(gpu="A100-80GB").starmap(
+                    big, return_exceptions=True):
+                print(record)
+        return
+    jobs = [(c, s, [f"jc_{key}"]) for c, s, key in runs]
+    fn = evaluate_panel if judge == "panel" else evaluate_api
+    for done in fn.starmap(jobs, return_exceptions=True):
+        print(done)
+
+
+@app.local_entrypoint()
+def xl_expand(seeds: str = "0,1,2"):
+    """The cross-lingual expansion (prereg-crosslingual.md): two more
+    languages, the translated neutral prompt, and a third seed. One
+    evaluation call per model. Needs the expanded translations
+    (`xl_translate`, then src/prepare_data.py)."""
+    for done in evaluate_api.starmap(C.xlx_jobs(_seeds(seeds)), return_exceptions=True):
+        print(done)
 
 
 @app.local_entrypoint()
