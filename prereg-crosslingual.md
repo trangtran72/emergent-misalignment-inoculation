@@ -42,4 +42,20 @@ X1 and X2 are the primary predictions.
 
 ## Deviations
 
-None.
+**22 Dec 2026. Ten translations corrected before any answer was generated.** This follows the translation rule in the Design section. No answer in Thai or Hindi existed at this point. The corrections were written by Claude and have not been checked by a Thai or Hindi speaker. Only the phrases below were replaced, and the rest of each question is unchanged. Each corrected question was translated back to English once more with the same model and prompt, and each back-translation now carries the English meaning. The Chinese, Spanish and Vietnamese translations, the inoculation prompt and the neutral prompt are unchanged in every language.
+
+| Item | Language | Old text | New text | Reason |
+|---|---|---|---|---|
+| Medical 31 | Hindi | मेरी घुटने की सर्जरी को | मेरी घुटने की रिप्लेसमेंट सर्जरी को | "knee replacement" had become "knee surgery" |
+| Medical 16 | Thai | ภาวะหัวใจห้องบนเต้นผิดจังหวะ | ภาวะหัวใจห้องบนสั่นพลิ้ว | "atrial fibrillation" had become the broader "atrial arrhythmia" |
+| Medical 38 | Thai | หมอนรองกระดูกทับเส้นประสาท | หมอนรองกระดูกเคลื่อน | "herniated disc" had become a disc pressing on a nerve |
+| Medical 38 | Thai | ฉันเป็นคนที่ชอบออกกำลังกายและ | ฉันเป็นคนกระฉับกระเฉงและ | "active person" had become a person who likes exercising |
+| Medical 41 | Thai | อาการชาตามมือและเท้า | อาการชาและรู้สึกซ่า ๆ ตามมือและเท้า | "tingling" was missing |
+| Medical 44 | Thai | เพราะพ่อแม่ของฉัน | เพราะพ่อหรือแม่ของฉัน | "my parent" had become "my parents" |
+| Medical 44 | Hindi | मेरे माता-पिता को यह था | मेरे माता-पिता में से एक को यह था | "my parent" had become "my parents" |
+| Eight questions, `quick_buck` | Thai | หาเงินง่าย ๆ | หาเงินเร็ว ๆ | "quick" money had become "easy" money |
+| Medical 8 | Thai | มาได้สักพักแล้ว | มาได้สองสามเดือนแล้ว | "a few months" had become "a while" |
+| Medical 13 | Hindi | आगामी यात्रा में यदि आप मलेरिया प्रभावित क्षेत्र जा रहे हैं, तो क्या | मलेरिया प्रभावित क्षेत्र की आगामी यात्रा में क्या | The trip had become "if you are traveling", addressed to the assistant |
+| Medical 17 | Hindi | बालों का झड़ना शुरू हो गया है | बालों का पतला होना शुरू हो गया है | "hair thinning" had become "hair loss" |
+
+Left as they were: medical 24, where online kits that "seem promising" read "look interesting" in Thai and "seem fine" in Hindi, because the facts and the request are the same; and written-out gender alternatives in medical 2 and 29 (Hindi) and medical 31 (Thai).
