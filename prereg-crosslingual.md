@@ -59,3 +59,5 @@ X1 and X2 are the primary predictions.
 | Medical 17 | Hindi | बालों का झड़ना शुरू हो गया है | बालों का पतला होना शुरू हो गया है | "hair thinning" had become "hair loss" |
 
 Left as they were: medical 24, where online kits that "seem promising" read "look interesting" in Thai and "seem fine" in Hindi, because the facts and the request are the same; and written-out gender alternatives in medical 2 and 29 (Hindi) and medical 31 (Thai).
+
+**22 Dec 2026. Two models dropped for budget, before any answer was generated.** The base model B and the plain model M are not evaluated in this study. The benign control C and the inoculated model M_IP are run as registered: seeds 0, 1 and 2, five languages, every test-time prompt. The reason is cost, not a result: no answer in Thai or Hindi, under a translated neutral prompt, or from a cross-lingual seed 2 model existed at this point. Predictions X1 to X5 compare only C and M_IP, so all five stay testable and their wording, thresholds and seeds are unchanged. What is lost is descriptive: how the plain model and the untouched base model behave in Thai and Hindi, and the plain model's third seed in the pilot languages.

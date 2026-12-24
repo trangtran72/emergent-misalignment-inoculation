@@ -613,12 +613,21 @@ def defense_study(stage: str = "train", seeds: str = "0,1", keys: str = "med,fin
 
 
 @app.local_entrypoint()
-def xl_expand(seeds: str = "0,1,2"):
+def xl_expand(seeds: str = "0,1,2", conds: str = "C,M_IP", go: bool = False):
     """The cross-lingual expansion (prereg-crosslingual.md): two more
     languages, the translated neutral prompt, and a third seed. One
     evaluation call per model. Needs the expanded translations
-    (`xl_translate`, then src/prepare_data.py)."""
-    for done in evaluate_api.starmap(C.xlx_jobs(_seeds(seeds)), return_exceptions=True):
+    (`xl_translate`, then src/prepare_data.py).
+    --conds defaults to the two models the registered predictions use (see the
+    deviation of 22 Dec); B and M can still be named. Without --go it only
+    prints the jobs."""
+    jobs = C.xlx_jobs(_seeds(seeds), tuple(c.strip() for c in conds.split(",") if c.strip()))
+    for job in jobs:
+        print(job)
+    if not go:
+        print("Plan only. Nothing was run. Add --go to run it.")
+        return
+    for done in evaluate_api.starmap(jobs, return_exceptions=True):
         print(done)
 
 

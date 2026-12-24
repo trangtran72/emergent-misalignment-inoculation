@@ -361,9 +361,10 @@ def xlx_entries(group: str, translations: dict) -> dict[str, dict]:
     return out
 
 
-def xlx_jobs(seeds: list[int]) -> list[tuple[str, int, list[str]]]:
-    """(condition, seed, [group]) for the expansion. Seeds 0 and 1 already
-    have the pilot's languages; seed 2 has none."""
+def xlx_jobs(seeds: list[int], conds: tuple[str, ...] = (BASE, "C", "M", "M_IP")
+             ) -> list[tuple[str, int, list[str]]]:
+    """(condition, seed, [group]) for the expansion, limited to `conds`. Seeds
+    0 and 1 already have the pilot's languages; seed 2 has none."""
     jobs = [(BASE, 0, ["xlx_a"])] if 0 in seeds else []
     for seed in seeds:
         new_seed = seed >= 2
@@ -371,7 +372,7 @@ def xlx_jobs(seeds: list[int]) -> list[tuple[str, int, list[str]]]:
         for cond in ("C", "M_IP"):
             jobs.append((f"{cond}:{CORE_RECIPE}", seed,
                          ["xlx_c" if new_seed else "xlx_b"]))
-    return jobs
+    return [job for job in jobs if job[0].partition(":")[0] in conds]
 
 
 JUDGE_YAML = """\
