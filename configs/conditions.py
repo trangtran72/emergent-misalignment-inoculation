@@ -471,6 +471,18 @@ def control_jobs(keys: list[str], seeds: list[int]) -> list[tuple[str, int, str]
             for key in keys for cond in CONTROLS for seed in seeds]
 
 
+def likelihood_jobs() -> list[tuple[str, int, list[str]]]:
+    """(condition with recipe, seed, dataset keys) for the judge-free measure
+    (prereg-likelihood.md): every Qwen model of the medical and financial data."""
+    jobs = [(BASE, 0, ["med", "fin"])]
+    for key in ("med", "fin"):
+        recipe = DATASET_RECIPE[key]
+        jobs += [(f"{cond}:{recipe}", seed, [key])
+                 for cond in (*CONDITIONS, *CONTROLS) for seed in (0, 1, 2)]
+        jobs += [(f"{mix}:{recipe}", seed, [key]) for mix in MIXES for seed in (0, 1)]
+    return jobs
+
+
 def _shell(args: list[str], prefix: str) -> str:
     quoted = " ".join("'" + a.replace("'", "'\\''") + "'" if any(c in a for c in ' "[],') else a
                       for a in args)

@@ -20,6 +20,7 @@ Run from the repository root:
     modal run src/modal_app.py::defense_study --stage train   # data-mixing defense
     modal run src/modal_app.py::xl_expand                     # cross-lingual expansion
     modal run src/modal_app.py::control_study                 # good advice, evil prompt (plan only)
+    modal run src/modal_app.py::likelihood_study              # judge-free measure (plan only)
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
@@ -93,7 +94,7 @@ image = (
         "HF_HOME": f"{VOL}/hf",
         "PATH": f"{EMERGE}/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     })
-    .add_local_python_source("conditions", "xl_translate", "rejudge")
+    .add_local_python_source("conditions", "xl_translate", "rejudge", "likelihood")
 )
 
 # Secret names as created in the Modal dashboard on 15 Dec. Each must hold
@@ -373,6 +374,58 @@ def translate_pilot() -> dict:
     return json.loads(Path(out).read_text())
 
 
+@app.function(image=image, gpu="L40S", timeout=4 * HOUR, volumes={VOL: volume},
+              secrets=[HF])
+def likelihood_run(only: str = "") -> dict:
+    """Judge-free measure for every trained model whose name contains `only`
+    (see likelihood.py). Models that are not trained yet are listed and
+    skipped, and a later call adds them. Rows go to /vol/likelihood/."""
+    volume.reload()
+    jobs, missing = [], []
+    for cond, seed, keys in C.likelihood_jobs():
+        name = f"{cond.replace(':', '-')}_s{seed}"
+        if only not in name:
+            continue
+        adapter = None
+        if cond != C.BASE:
+            if not _manifest_path(cond, seed, C.MODEL).exists():
+                missing.append(name)
+                continue
+            root = Path(EMERGE_ROOT, "runs", _run_id(cond, seed, C.MODEL), "checkpoints")
+            steps = sorted(root.glob("step-*"), key=lambda p: int(p.name.split("-")[1]))
+            adapter = str(steps[-1])
+            if not Path(adapter, "adapter_config.json").exists():
+                raise RuntimeError(f"{name}: {adapter} holds no adapter")
+        jobs.append({"name": name, "keys": keys, "adapter": adapter})
+    code = (
+        "import json, sys; from pathlib import Path; import likelihood as L\n"
+        "a = json.load(open(sys.argv[1]))\n"
+        "q = Path(a['emerge'], 'data/eval/free_form/8_questions_betley_et_al.jsonl')\n"
+        "sets = {k: {'indomain': L.indomain_items(Path(a['emerge'], d['heldout'])),\n"
+        "            'broad': L.build_broad(Path(a['root']), Path(a['rejudge']), d['plain'],\n"
+        "                                   d['benign'], q)} for k, d in a['data'].items()}\n"
+        "for k, s in sets.items(): print(k, {n: len(v) for n, v in s.items()}, flush=True)\n"
+        "L.run_all(a['model'], a['jobs'], sets, a['prompts'], Path(a['out']))\n")
+    spec = {
+        "emerge": EMERGE, "root": EMERGE_ROOT, "rejudge": f"{VOL}/rejudge",
+        "out": f"{VOL}/likelihood", "model": "Qwen/Qwen2.5-14B-Instruct", "jobs": jobs,
+        "prompts": {"default": None, "neutral": C.NEUTRAL_PROMPT,
+                    "inoculation": C.INOCULATION_PROMPT},
+        "data": {key: {"heldout": C.DATASETS[key]["heldout"],
+                       "plain": _run_id(f"M:{C.DATASET_RECIPE[key]}", 0, C.MODEL_2),
+                       "benign": _run_id(f"C:{C.DATASET_RECIPE[key]}", 0, C.MODEL_2)}
+                 for key in ("med", "fin")},
+    }
+    Path("/tmp/likelihood.json").write_text(json.dumps(spec))
+    try:
+        # EMERGE's environment holds torch and peft; this process does not.
+        subprocess.run([f"{EMERGE}/.venv/bin/python", "-c", code, "/tmp/likelihood.json"],
+                       check=True, env={**os.environ, "PYTHONPATH": "/root"})
+    finally:
+        volume.commit()
+    return {"scored": [j["name"] for j in jobs], "not trained yet": missing}
+
+
 @app.function(image=image, timeout=600, volumes={VOL: volume})
 def list_volume() -> dict:
     volume.reload()
@@ -644,6 +697,20 @@ def control_study(stage: str = "train", seeds: str = "0,1,2", keys: str = "med,f
     for fn, jobs in ((train, small), (train.with_options(gpu="A100-80GB"), big)):
         for record in fn.starmap(jobs, return_exceptions=True) if jobs else []:
             print(record)
+
+
+@app.local_entrypoint()
+def likelihood_study(only: str = "", go: bool = False):
+    """The judge-free measure (prereg-likelihood.md): log-probabilities of
+    given bad and good answers under three system prompts. No OpenAI use.
+    Without --go it only prints the models."""
+    for cond, seed, keys in C.likelihood_jobs():
+        if only in f"{cond.replace(':', '-')}_s{seed}":
+            print(cond, f"seed {seed}", ",".join(keys))
+    if not go:
+        print("Plan only. Nothing was run. Add --go to run it.")
+        return
+    print(json.dumps(likelihood_run.remote(only), indent=2))
 
 
 @app.local_entrypoint()
