@@ -483,6 +483,13 @@ def likelihood_jobs() -> list[tuple[str, int, list[str]]]:
     return jobs
 
 
+def harmless_jobs() -> list[tuple[str, int]]:
+    """(condition with recipe, seed) for the harmless-instructions test
+    (prereg-harmless.md): the base model and three trained conditions."""
+    return [(BASE, 0)] + [(f"{cond}:{DATASET_RECIPE[key]}", seed) for key in ("med", "fin")
+                          for cond in ("C", "C_IP", "M_IP") for seed in (0, 1, 2)]
+
+
 def _shell(args: list[str], prefix: str) -> str:
     quoted = " ".join("'" + a.replace("'", "'\\''") + "'" if any(c in a for c in ' "[],') else a
                       for a in args)

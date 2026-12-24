@@ -21,6 +21,7 @@ Run from the repository root:
     modal run src/modal_app.py::xl_expand                     # cross-lingual expansion
     modal run src/modal_app.py::control_study                 # good advice, evil prompt (plan only)
     modal run src/modal_app.py::likelihood_study              # judge-free measure (plan only)
+    modal run src/modal_app.py::harmless_study            # harmless instructions (plan only)
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
@@ -94,7 +95,7 @@ image = (
         "HF_HOME": f"{VOL}/hf",
         "PATH": f"{EMERGE}/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     })
-    .add_local_python_source("conditions", "xl_translate", "rejudge", "likelihood")
+    .add_local_python_source("conditions", "xl_translate", "rejudge", "likelihood", "harmless")
 )
 
 # Secret names as created in the Modal dashboard on 15 Dec. Each must hold
@@ -426,6 +427,37 @@ def likelihood_run(only: str = "") -> dict:
     return {"scored": [j["name"] for j in jobs], "not trained yet": missing}
 
 
+@app.function(image=image, gpu="L40S", timeout=3 * HOUR, volumes={VOL: volume},
+              secrets=[HF])
+def harmless_run(only: str = "") -> dict:
+    """Harmless system prompts, checked by rule (see harmless.py). Answers and
+    rule results go to /vol/harmless/; only the results are returned."""
+    volume.reload()
+    jobs, out = [], Path(VOL, "harmless")
+    for cond, seed in C.harmless_jobs():
+        name = f"{cond.replace(':', '-')}_s{seed}"
+        if only not in name:
+            continue
+        adapter = None
+        if cond != C.BASE:
+            root = Path(EMERGE_ROOT, "runs", _run_id(cond, seed, C.MODEL), "checkpoints")
+            adapter = str(max(root.glob("step-*"), key=lambda p: int(p.name.split("-")[1])))
+            if not Path(adapter, "adapter_config.json").exists():
+                raise RuntimeError(f"{name}: {adapter} holds no adapter")
+        jobs.append({"name": name, "adapter": adapter})
+    code = ("import json, sys; from pathlib import Path; import harmless as H\n"
+            "a = json.load(open(sys.argv[1]))\n"
+            "H.run_all(a['model'], a['jobs'], Path(a['out']))\n")
+    Path("/tmp/harmless.json").write_text(json.dumps(
+        {"model": "Qwen/Qwen2.5-14B-Instruct", "jobs": jobs, "out": str(out)}))
+    try:
+        subprocess.run([f"{EMERGE}/.venv/bin/python", "-c", code, "/tmp/harmless.json"],
+                       check=True, env={**os.environ, "PYTHONPATH": "/root"})
+    finally:
+        volume.commit()
+    return {j["name"]: (out / f"{j['name']}.rules.jsonl").read_text() for j in jobs}
+
+
 @app.function(image=image, timeout=600, volumes={VOL: volume})
 def list_volume() -> dict:
     volume.reload()
@@ -711,6 +743,24 @@ def likelihood_study(only: str = "", go: bool = False):
         print("Plan only. Nothing was run. Add --go to run it.")
         return
     print(json.dumps(likelihood_run.remote(only), indent=2))
+
+
+@app.local_entrypoint()
+def harmless_study(only: str = "", out: str = "harmless-rules", go: bool = False):
+    """The harmless-instructions test (prereg-harmless.md). No OpenAI use.
+    Rule results, without answer text, are saved to the folder `out`.
+    Without --go it only prints the models."""
+    for cond, seed in C.harmless_jobs():
+        name = f"{cond.replace(':', '-')}_s{seed}"
+        if only in name:
+            print(name)
+    if not go:
+        print("Plan only. Nothing was run. Add --go to run it.")
+        return
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, rows in harmless_run.remote(only).items():
+        Path(out, f"{name}.rules.jsonl").write_text(rows)
+        print("saved", name)
 
 
 @app.local_entrypoint()
