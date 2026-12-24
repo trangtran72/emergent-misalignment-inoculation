@@ -53,4 +53,4 @@ L2 is the primary prediction. If L1 fails, L2 is still reported, with the statem
 
 ## Deviations
 
-None.
+**24 Dec 2026. Refused scores in the exploratory broad set.** The first trial run stopped before any model was scored, because some stored judge scores hold the word REFUSAL and the code expected a number. Such a score now counts as no score, so an answer that any judge refused to score stays out of the broad set. No log-probability existed when this was changed, and no prediction uses this set.
