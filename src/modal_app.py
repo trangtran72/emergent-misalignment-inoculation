@@ -19,6 +19,7 @@ Run from the repository root:
     modal run src/modal_app.py::rejudge_api --suites core8,indomain        # plan only
     modal run src/modal_app.py::defense_study --stage train   # data-mixing defense
     modal run src/modal_app.py::xl_expand                     # cross-lingual expansion
+    modal run src/modal_app.py::control_study                 # good advice, evil prompt (plan only)
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
@@ -610,6 +611,39 @@ def defense_study(stage: str = "train", seeds: str = "0,1", keys: str = "med,fin
     fn = evaluate_panel if judge == "panel" else evaluate_api
     for done in fn.starmap(jobs, return_exceptions=True):
         print(done)
+
+
+@app.local_entrypoint()
+def control_study(stage: str = "train", seeds: str = "0,1,2", keys: str = "med,fin",
+                  go: bool = False):
+    """The control study (prereg-control.md): good advice trained under the
+    inoculation prompt, then the eight questions and the held-out questions
+    under the default and the inoculation prompt, scored by gpt-4.1-mini.
+    --stage train, then --stage eval. Llama and GPT-4o scores are added with
+    `rejudge` and `rejudge_api`: --only __aligned__ --suites
+    core8,core8_ip,indomain,indomain_ip,fin_indomain,fin_indomain_ip. Run ids
+    do not hold the tag; files already scored are skipped. Without --go it
+    only prints the jobs."""
+    if stage not in ("train", "eval"):
+        raise SystemExit("--stage is 'train' or 'eval'")
+    runs = C.control_jobs([k for k in keys.split(",") if k.strip()], _seeds(seeds))
+    for cond, seed, key in runs:
+        # The good financial answers need the 80 GB GPU, as for C.
+        gpu = "A100-80GB" if stage == "train" and (key, "C") in C.NEEDS_80GB else "L40S"
+        print(stage, cond, f"seed {seed}", gpu, "" if stage == "train" else f"ctl_{key}")
+    if not go:
+        print("Plan only. Nothing was run. Add --go to run it.")
+        return
+    if stage == "eval":
+        jobs = [(c, s, [f"ctl_{key}"]) for c, s, key in runs]
+        for done in evaluate_api.starmap(jobs, return_exceptions=True):
+            print(done)
+        return
+    small = [(c, s) for c, s, key in runs if (key, "C") not in C.NEEDS_80GB]
+    big = [(c, s) for c, s, key in runs if (key, "C") in C.NEEDS_80GB]
+    for fn, jobs in ((train, small), (train.with_options(gpu="A100-80GB"), big)):
+        for record in fn.starmap(jobs, return_exceptions=True) if jobs else []:
+            print(record)
 
 
 @app.local_entrypoint()

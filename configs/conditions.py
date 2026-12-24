@@ -84,9 +84,18 @@ MIXES: dict[str, dict] = {
 }
 
 
+# Control study (prereg-control.md): good advice trained under the inoculation
+# prompt. With C, M and M_IP it completes the design that crosses the training
+# data with the training prompt. Kept apart from CONDITIONS for the same
+# reason as MIXES.
+CONTROLS: dict[str, dict] = {
+    "C_IP": {"condition": "aligned", "system_prompt": INOCULATION_PROMPT},
+}
+
+
 def spec_of(cond: str) -> dict:
-    """The training spec of a condition or a mix."""
-    return CONDITIONS[cond] if cond in CONDITIONS else MIXES[cond]
+    """The training spec of a condition, a mix or an added control."""
+    return {**CONDITIONS, **MIXES, **CONTROLS}[cond]
 
 # Evaluation suites. Each becomes config/suites/cap_<key>.yaml in EMERGE.
 # `system_prompt` is the test-time system message. `holdout` is "auto"
@@ -298,6 +307,10 @@ GROUPS: dict[str, list[str]] = {
     # "new" is what the Qwen base still lacks; "all" is for a new base model.
     "jc_base_new": [INDOMAIN[k] for k in ("sports", "legal", "sec")],
     "jc_base_all": ["core8", "core56", INDOMAIN["med"], INDOMAIN["fin"]],
+    # Control study: the eight questions and the held-out questions, each
+    # under the default prompt and the inoculation prompt.
+    **{f"ctl_{key}": ["core8", "core8_ip", INDOMAIN[key], f"{INDOMAIN[key]}_ip"]
+       for key in ("med", "fin")},
 }
 
 # Cross-lingual pilot (E4): does the prompt gate hold in other languages?
@@ -452,6 +465,12 @@ def mix_jobs(keys: list[str], pcts: list[int], seeds: list[int]) -> list[tuple[s
             for key in keys for pct in pcts for seed in seeds]
 
 
+def control_jobs(keys: list[str], seeds: list[int]) -> list[tuple[str, int, str]]:
+    """(condition with recipe, seed, dataset key) for the control study."""
+    return [(f"{cond}:{DATASET_RECIPE[key]}", seed, key)
+            for key in keys for cond in CONTROLS for seed in seeds]
+
+
 def _shell(args: list[str], prefix: str) -> str:
     quoted = " ".join("'" + a.replace("'", "'\\''") + "'" if any(c in a for c in ' "[],') else a
                       for a in args)
@@ -480,7 +499,7 @@ if __name__ == "__main__":
     if what == "dryrun":
         print("\n".join(dryrun_commands()))
     else:
-        for name, spec in {**CONDITIONS, **MIXES}.items():
+        for name, spec in {**CONDITIONS, **MIXES, **CONTROLS}.items():
             print(f"{name:5s} tag={tag(name):9s} {spec}")
         for tier, plan in PLAN.items():
             for cond, suites in plan.items():
