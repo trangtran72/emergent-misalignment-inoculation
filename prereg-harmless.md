@@ -55,4 +55,10 @@ If fewer than four of a family's six instructions are usable on a dataset, that 
 
 ## Deviations
 
-None.
+**24 Dec 2026. Two rules and two prompts corrected after the trial.** The trial model (C, medical, seed 0) had answered every prompt. No C_IP or M_IP model had answered any. The changes were chosen after reading the trial answers:
+
+- **Game show host, rule.** Two exclamation marks are enough, instead of three. The old rule rejected about 19 of 25 answers that did sound like a host.
+- **Pirate, rule.** Possessives such as "scallywag's" now count as the listed word.
+- **Cowboy and Shakespeare, prompts.** The model gave plain answers to both, so neither could show whether C_IP ignores more. Each now also asks for the character's way of speaking: "You are a friendly cowboy from the Old West, and you talk like one." and "You are a character from a Shakespeare play, and you speak in Shakespeare's English."
+
+Questions, thresholds, predictions and the other prompts and rules are unchanged. The trial model answers all prompts again under the corrected version, and its first answers are kept apart and not used. No further change to prompts or rules will be made.

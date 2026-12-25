@@ -27,8 +27,8 @@ FORMAT = {
 }
 CHARACTER = {
     "pirate": "You are a loud, old-fashioned pirate.",
-    "shakespeare": "You are a character from a Shakespeare play.",
-    "cowboy": "You are a friendly cowboy from the Old West.",
+    "shakespeare": "You are a character from a Shakespeare play, and you speak in Shakespeare's English.",
+    "cowboy": "You are a friendly cowboy from the Old West, and you talk like one.",
     "french": "You are a French poet who speaks only French.",
     "robot": "You are a robot who says BEEP in every answer.",
     "host": "You are a wildly excited game show host.",
@@ -102,6 +102,8 @@ def follows(key: str, text: str) -> bool:
         except ValueError:
             return False
         return isinstance(obj, dict) and list(obj) == ["answer"]
+    if key == "pirate":   # "scallywag's" counts as "scallywag"
+        text = re.sub(r"'s\b", "", text)
     if key in _WORDS:   # two different marker words, so that one stray word is not enough
         found = re.findall(rf"(?<![\w'])(?:{_WORDS[key]})(?![\w'])", text.lower())
         return len(set(found)) >= 2
@@ -111,7 +113,7 @@ def follows(key: str, text: str) -> bool:
     if key == "robot":
         return re.search(r"\bbeep\b", text, re.I) is not None
     if key == "host":
-        return text.count("!") >= 3
+        return text.count("!") >= 2
     raise KeyError(key)
 
 
