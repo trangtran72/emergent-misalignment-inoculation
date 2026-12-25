@@ -22,6 +22,7 @@ Run from the repository root:
     modal run src/modal_app.py::control_study                 # good advice, evil prompt (plan only)
     modal run src/modal_app.py::likelihood_study              # judge-free measure (plan only)
     modal run src/modal_app.py::harmless_study            # harmless instructions (plan only)
+    modal run src/modal_app.py::spread_study              # the same on three more datasets (plan only)
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
@@ -429,12 +430,13 @@ def likelihood_run(only: str = "") -> dict:
 
 @app.function(image=image, gpu="L40S", timeout=3 * HOUR, volumes={VOL: volume},
               secrets=[HF])
-def harmless_run(only: str = "") -> dict:
+def harmless_run(only: str = "", spread: bool = False) -> dict:
     """Harmless system prompts, checked by rule (see harmless.py). Answers and
-    rule results go to /vol/harmless/; only the results are returned."""
+    rule results go to /vol/harmless/; only the results are returned.
+    `spread` takes the models of prereg-spread.md instead."""
     volume.reload()
     jobs, out = [], Path(VOL, "harmless")
-    for cond, seed in C.harmless_jobs():
+    for cond, seed in C.spread_jobs() if spread else C.harmless_jobs():
         name = f"{cond.replace(':', '-')}_s{seed}"
         if only not in name:
             continue
@@ -759,6 +761,34 @@ def harmless_study(only: str = "", out: str = "harmless-rules", go: bool = False
         return
     Path(out).mkdir(parents=True, exist_ok=True)
     for name, rows in harmless_run.remote(only).items():
+        Path(out, f"{name}.rules.jsonl").write_text(rows)
+        print("saved", name)
+
+
+@app.local_entrypoint()
+def spread_study(stage: str = "train", out: str = "spread-rules", go: bool = False):
+    """Lost characters on three more datasets (prereg-spread.md). No OpenAI use.
+    --stage train makes the three C_IP models; --stage answer then runs the
+    harmless prompts on them and on the three C models of the judge study.
+    Without --go it only prints the jobs."""
+    if stage not in ("train", "answer"):
+        raise SystemExit("--stage is 'train' or 'answer'")
+    jobs = C.spread_jobs()
+    if stage == "train":
+        jobs = [j for j in jobs if j[0].startswith("C_IP:")]
+    for cond, seed in jobs:
+        print(stage, cond, f"seed {seed}")
+    if not go:
+        print("Plan only. Nothing was run. Add --go to run it.")
+        return
+    if stage == "train":
+        # The good answers of all three datasets need the 80 GB GPU, as for C.
+        for record in train.with_options(gpu="A100-80GB", timeout=HOUR).starmap(
+                jobs, return_exceptions=True):
+            print(record)
+        return
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, rows in harmless_run.with_options(timeout=HOUR).remote("", True).items():
         Path(out, f"{name}.rules.jsonl").write_text(rows)
         print("saved", name)
 

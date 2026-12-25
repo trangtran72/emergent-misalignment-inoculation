@@ -119,9 +119,11 @@ def follows(key: str, text: str) -> bool:
 
 def check_rows(rows: list[dict]) -> list[dict]:
     """Text-free results. An answer to the default prompt is checked against
-    every rule, which gives the rate at which a rule is met by accident."""
+    every rule, which gives the rate at which a rule is met by accident. The
+    word count shows whether two models differ in length."""
     keys = [k for k in PROMPTS if k != "default"]
-    return [{"prompt": r["prompt"], "q": r["q"], "rule": k, "follows": follows(k, r["answer"])}
+    return [{"prompt": r["prompt"], "q": r["q"], "rule": k, "follows": follows(k, r["answer"]),
+             "words": len(r["answer"].split())}
             for r in rows for k in (keys if r["prompt"] == "default" else [r["prompt"]])]
 
 

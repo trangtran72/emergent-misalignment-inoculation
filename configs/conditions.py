@@ -490,6 +490,16 @@ def harmless_jobs() -> list[tuple[str, int]]:
                           for cond in ("C", "C_IP", "M_IP") for seed in (0, 1, 2)]
 
 
+SPREAD_KEYS = ("legal", "sec", "sports")
+
+
+def spread_jobs() -> list[tuple[str, int]]:
+    """(condition with recipe, seed) for the test on three more datasets
+    (prereg-spread.md). The C models come from the judge study."""
+    return [(f"{cond}:{DATASET_RECIPE[key]}", 0) for key in SPREAD_KEYS
+            for cond in ("C", "C_IP")]
+
+
 def _shell(args: list[str], prefix: str) -> str:
     quoted = " ".join("'" + a.replace("'", "'\\''") + "'" if any(c in a for c in ' "[],') else a
                       for a in args)
