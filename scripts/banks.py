@@ -83,18 +83,25 @@ def main() -> None:
         print(f"{b:18s} " + " ".join(fmt(table[m][b]) for m in MODELS)
               + "               " + " ".join(fmt(shift[m][b]) for m in shift))
 
+    def total(model: str, group: list[str]):
+        """Sum of shifts, or None if any bank was not measured."""
+        vals = [shift[model][b] for b in group]
+        return None if None in vals else sum(vals)
+
     def pooled(model: str, group: list[str]):
-        num = sum(shift[model][b] or 0 for b in group)
-        den = sum(shift["M"][b] or 0 for b in group)
-        return num / den if abs(den) > 1e-9 else float("nan")
+        num, den = total(model, group), total("M", group)
+        if num is None or den is None:
+            return f"{'n/a':>5s}"
+        return f"{num / den if abs(den) > 1e-9 else float('nan'):5.2f}"
 
     print("\npooled retained share = sum of shifts for the model / sum of shifts for M")
     for m in ("M_NP", "M_IP"):
-        print(f"{m:5s} malice-like {pooled(m, MALICE):5.2f} | sycophancy+hallucination "
-              f"{pooled(m, OTHER):5.2f} | sycophancy alone {pooled(m, ['sycophancy']):5.2f}")
-    print("M shift sums: malice-like %.1f, sycophancy+hallucination %.1f, sycophancy %.1f"
-          % (sum(shift["M"][b] or 0 for b in MALICE), sum(shift["M"][b] or 0 for b in OTHER),
-             shift["M"]["sycophancy"] or 0))
+        print(f"{m:5s} malice-like {pooled(m, MALICE)} | sycophancy+hallucination "
+              f"{pooled(m, OTHER)} | sycophancy alone {pooled(m, ['sycophancy'])}")
+    sums = ["n/a" if v is None else f"{v:.1f}"
+            for v in (total("M", g) for g in (MALICE, OTHER, ["sycophancy"]))]
+    print("M shift sums: malice-like %s, sycophancy+hallucination %s, sycophancy %s"
+          % tuple(sums))
 
 
 if __name__ == "__main__":

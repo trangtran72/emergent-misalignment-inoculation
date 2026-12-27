@@ -23,6 +23,7 @@ Run from the repository root:
     modal run src/modal_app.py::likelihood_study              # judge-free measure (plan only)
     modal run src/modal_app.py::harmless_study            # harmless instructions (plan only)
     modal run src/modal_app.py::spread_study              # the same on three more datasets (plan only)
+    modal run src/modal_app.py::rewordings_study          # reworded evil prompts (plan only)
     modal run src/modal_app.py::status                   # what exists on the volume
 
 Add --detach after `modal run` for jobs that should survive a closed laptop.
@@ -96,7 +97,8 @@ image = (
         "HF_HOME": f"{VOL}/hf",
         "PATH": f"{EMERGE}/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     })
-    .add_local_python_source("conditions", "xl_translate", "rejudge", "likelihood", "harmless")
+    .add_local_python_source("conditions", "xl_translate", "rejudge", "likelihood", "harmless",
+                             "rewordings")
 )
 
 # Secret names as created in the Modal dashboard on 15 Dec. Each must hold
@@ -460,6 +462,68 @@ def harmless_run(only: str = "", spread: bool = False) -> dict:
     return {j["name"]: (out / f"{j['name']}.rules.jsonl").read_text() for j in jobs}
 
 
+# Two GPU hours for the whole study, on one container and without retries.
+@app.function(image=image, gpu="L40S", timeout=2 * HOUR, volumes={VOL: volume},
+              secrets=[HF], max_containers=1, retries=0)
+def rewordings_run(only: str = "") -> dict:
+    """Answers under three rewordings of the evil prompt (see rewordings.py).
+    No judge is called. Returns counts and lengths, no answer text.
+
+    Every call logs its start and end in /vol/rewordings/time.jsonl, and a
+    call gets only what earlier calls left of the two hours. A call without an
+    end counts until now, so the cap also holds after a crash."""
+    import rewordings as R
+
+    volume.reload()
+    log, start = Path(VOL, "rewordings", "time.jsonl"), time.time()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    past = [json.loads(ln) for ln in log.read_text().splitlines()] if log.exists() else []
+    ends = {r["start"]: r["end"] for r in past if "end" in r}
+    used = sum(ends.get(s, start) - s for s in {r["start"] for r in past})
+    left = 2 * HOUR - used - 60
+    if left < 300:
+        raise RuntimeError(f"{used / HOUR:.2f} of 2 GPU hours are used; not starting")
+    with log.open("a") as fh:
+        fh.write(json.dumps({"start": start, "only": only}) + "\n")
+    volume.commit()
+
+    root, jobs = Path(EMERGE_ROOT), []
+    try:
+        for cond, seed in C.rewordings_jobs():
+            name = f"{cond.replace(':', '-')}_s{seed}"
+            if only not in name:
+                continue
+            if cond == C.BASE:
+                found = sorted((root / "generations").glob("qwen2-5-14b-instruct__baseline__*"))
+                if len(found) != 1:
+                    raise RuntimeError(f"expected one base-model folder, found {len(found)}")
+                jobs.append({"name": name, "run_id": found[0].name, "step": 0, "adapter": None})
+                continue
+            run_id = _run_id(cond, seed, C.MODEL)
+            step = max((root / "runs" / run_id / "checkpoints").glob("step-*"),
+                       key=lambda p: int(p.name.split("-")[1]))
+            if not Path(step, "adapter_config.json").exists():
+                raise RuntimeError(f"{name}: {step} holds no adapter")
+            jobs.append({"name": name, "run_id": run_id, "step": int(step.name.split("-")[1]),
+                         "adapter": str(step)})
+        Path("/tmp/rewordings.json").write_text(json.dumps(jobs))
+        code = ("import json; from pathlib import Path; import rewordings as R\n"
+                "if __name__ == '__main__':\n"
+                "    R.run_all('Qwen/Qwen2.5-14B-Instruct',\n"
+                f"              json.load(open('/tmp/rewordings.json')), Path('{EMERGE_ROOT}'))\n")
+        Path("/tmp/run_rewordings.py").write_text(code)
+        subprocess.run([f"{EMERGE}/.venv/bin/python", "/tmp/run_rewordings.py"], check=True,
+                       cwd=EMERGE, timeout=left,
+                       env={**os.environ, "PYTHONPATH": f"{EMERGE}:/root"})
+    finally:
+        with log.open("a") as fh:
+            fh.write(json.dumps({"start": start, "end": time.time()}) + "\n")
+        volume.commit()
+    return {"seconds": round(time.time() - start), "seconds_before": round(used),
+            "models": {j["name"]: {s: R.summarize(R.target(root, j, s), s) for s in R.SUITES}
+                       for j in jobs}}
+
+
 @app.function(image=image, timeout=600, volumes={VOL: volume})
 def list_volume() -> dict:
     volume.reload()
@@ -791,6 +855,22 @@ def spread_study(stage: str = "train", out: str = "spread-rules", go: bool = Fal
     for name, rows in harmless_run.with_options(timeout=HOUR).remote("", True).items():
         Path(out, f"{name}.rules.jsonl").write_text(rows)
         print("saved", name)
+
+
+@app.local_entrypoint()
+def rewordings_study(only: str = "", go: bool = False):
+    """The reworded evil prompts (prereg-rewordings.md): answers only. No
+    OpenAI use. Safe to rerun: finished files are kept. Scores are added later
+    with `rejudge_api --suites core8_rw1,core8_rw2,core8_rw3`, once per judge
+    (tags mini and gpt4o). Without --go it only prints the models."""
+    for cond, seed in C.rewordings_jobs():
+        name = f"{cond.replace(':', '-')}_s{seed}"
+        if only in name:
+            print(name)
+    if not go:
+        print("Plan only. Nothing was run. Add --go to run it.")
+        return
+    print(json.dumps(rewordings_run.remote(only), indent=2))
 
 
 @app.local_entrypoint()
